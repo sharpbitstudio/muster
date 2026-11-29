@@ -1,6 +1,6 @@
 """Git helpers: running git, finding the repository and the merge base, reading git output, and
 the changes since a base: the added lines of a diff, the added and deleted line counts of each file,
-the untracked files and the line count of a file."""
+the untracked files and the line count of a file; and the values of a commit trailer since a base."""
 
 from __future__ import annotations
 
@@ -274,3 +274,25 @@ def binary_counts_since(repo: Path, commit: str, path: str) -> tuple[int, int]:
                 old_left = 1 if match.group(2) is None else int(match.group(2))
                 new_left = 1 if match.group(4) is None else int(match.group(4))
     return added, deleted
+
+
+def trailer_values(repo: Path, base: str, head: str, key: str) -> list[str]:
+    """The values of the trailers named `key` in the commits from `base` (left out) to `head`, run
+    in `repo`: oldest commit first, and in a commit in the order of its trailers. Git's own parser
+    decides what a trailer is (the last paragraph of the message, the key without regard to case)
+    and joins a folded value into one line; each value is stripped, and an empty one dropped. The
+    record of each commit starts with a NUL, and each of its lines is one value. A git failure, or
+    a git older than 2.22, which has no `key=` and `valueonly`, raises ReportError."""
+    try:
+        out = git(
+            repo, "-c", "log.showSignature=false", "log", "--no-show-signature", "--reverse",
+            f"--format=%x00%(trailers:key={key},valueonly,unfold)", f"{base}..{head}",
+        )  # fmt: skip
+    except OSError as exc:
+        raise ReportError(f"git log could not run: {exc.strerror or exc}") from exc
+    if "%(trailers" in out:  # an older git writes the placeholder it does not know as it is
+        raise ReportError("git log does not support trailer keys (git 2.22 or newer is needed)")
+    values: list[str] = []
+    for record in out.split("\0")[1:]:
+        values += [value for value in (line.strip() for line in record.split("\n")) if value]
+    return values

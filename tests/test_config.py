@@ -18,6 +18,9 @@ from unittest import mock
 
 from muster import cli, globs
 from muster.config import (
+    DEFAULT_BUDGET_GRACE_LINES,
+    DEFAULT_BUDGET_RATIO,
+    DEFAULT_BUDGET_TRAILER,
     FILE_KEYS,
     Config,
     ConfigError,
@@ -563,6 +566,18 @@ class StringShapeTest(ValidateCase):
         for value in ("0123456789ABCDEF" * 4, "0123456789abcdef" * 4 + "0", ("0123456789abcdef" * 4)[1:], "g" * 64):
             with self.subTest(value=value):
                 self.assertEqual(self.error(doc("tool.sha256", value)), "tool.sha256: must be 64 lower-case hex digits")
+
+    def test_budget_trailer_is_a_trailer_key(self):
+        for value in ("Test-Budget", "test-budget", "X", "9-lives"):
+            with self.subTest(value=value):
+                validate(doc("loc.budget_trailer", value))
+        message = "loc.budget_trailer: must be a trailer key (letters, digits and -)"
+        bad = ["", "-Budget", "Test Budget", "Test-Budget:", "Test_Budget", "Test,Budget", "Test)Budget"]
+        bad.append("Test-Budget\n")
+        bad += ["Budget" + chr(0x0661), "Budget" + chr(0xE9)]  # an Arabic-Indic digit, a letter with an accent
+        for value in bad:
+            with self.subTest(value=value):
+                self.assertEqual(self.error(doc("loc.budget_trailer", value)), message)
 
     def test_skip_pattern_must_compile(self):
         message = self.error(doc("language[].skip_patterns", ["@Disabled\\b", "(unclosed"]))
@@ -1115,6 +1130,14 @@ class ConfigAccessTest(unittest.TestCase):
         self.assertEqual(cfg.loc_exclude, [])
         self.assertEqual(cfg.loc_test_support, ["app/src/test/java/org/example/app/support/**", "**/*Fixture*.java"])
         self.assertEqual([lang.name for lang in cfg.languages], ["java"])
+
+    def test_budget_keys(self):
+        defaults = self.config({})
+        expected = (DEFAULT_BUDGET_RATIO, DEFAULT_BUDGET_GRACE_LINES, DEFAULT_BUDGET_TRAILER)
+        self.assertEqual(expected, (1.0, 50, "Test-Budget"))
+        self.assertEqual((defaults.budget_ratio, defaults.budget_grace_lines, defaults.budget_trailer), expected)
+        cfg = self.config({"loc": {"budget_ratio": 0.3, "budget_grace_lines": 0, "budget_trailer": "test-budget"}})
+        self.assertEqual((cfg.budget_ratio, cfg.budget_grace_lines, cfg.budget_trailer), (0.3, 0, "test-budget"))
 
     def test_get(self):
         cfg = self.config({"zones": {"base": ""}})

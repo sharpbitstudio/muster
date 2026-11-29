@@ -26,6 +26,7 @@ from muster.gitio import (
     parse_diff,
     records,
     ref_problem,
+    trailer_values,
     unquote_git_path,
     untracked_under,
 )
@@ -766,6 +767,62 @@ class BinaryCountsSinceTest(ChangesRepoCase):
         self.assertEqual(binary_counts_since(self.repo, base, TOKEN), (3, 1))
 
 
+class TrailerValuesTest(GitRepoCase):
+    """The values of one trailer key since a base, as git's trailer parser reads them."""
+
+    def setUp(self):
+        super().setUp()
+        self.repo = self.make_repo()
+        self.base = self.commit(self.repo, "first")
+
+    def commit_message(self, message: str) -> str:
+        """An empty commit with `message`, given through a file outside the repository."""
+        message_file = self.root / "message.txt"
+        message_file.write_bytes(message.encode("ascii"))
+        self.run_git(self.repo, "commit", "-q", "--allow-empty", "-F", str(message_file))
+        return self.run_git(self.repo, "rev-parse", "HEAD")
+
+    def test_values_in_the_order_of_the_commits(self):
+        self.commit_message("Add the parser\n\nWhy it is needed.\n\nTest-Budget: a table of parser cases\nRefs: #12\n")
+        self.commit_message("Tidy the parser\n\nRefs: #12\n")
+        self.commit_message("Add the printer\n\ntest-budget: the printer has many shapes\nRefs: #12\n")
+        values = trailer_values(self.repo, self.base, "HEAD", "Test-Budget")
+        self.assertEqual(values, ["a table of parser cases", "the printer has many shapes"])
+
+    def test_trailers_of_one_commit(self):
+        cases = [
+            ("two of the key", "Test-Budget: first reason\nRefs: #12\nTest-Budget: second reason\n",
+             ["first reason", "second reason"]),
+            ("a folded value", "Test-Budget: a reason that goes\n  on over two lines\nRefs: #12\n",
+             ["a reason that goes on over two lines"]),
+            ("an empty value", "Test-Budget:\nRefs: #12\nTest-Budget:   \n", []),
+            ("not the last paragraph", "Test-Budget: too early\nRefs: #12\n\nA closing paragraph.\n", []),
+        ]  # fmt: skip
+        for case, trailers, expected in cases:
+            with self.subTest(case=case):
+                before = self.run_git(self.repo, "rev-parse", "HEAD")
+                head = self.commit_message("Change the parser\n\nWhy it is needed.\n\n" + trailers)
+                self.assertEqual(trailer_values(self.repo, before, head, "Test-Budget"), expected)
+
+    def test_show_signature_of_the_repository_changes_nothing(self):
+        self.commit_message("Add the parser\n\nTest-Budget: a table of parser cases\nRefs: #12\n")
+        self.run_git(self.repo, "config", "log.showSignature", "true")
+        self.assertEqual(trailer_values(self.repo, self.base, "HEAD", "Test-Budget"), ["a table of parser cases"])
+
+    def test_no_commit_since_the_base(self):
+        self.assertEqual(trailer_values(self.repo, self.base, self.base, "Test-Budget"), [])
+
+    def test_git_failure_is_a_report_error(self):
+        with self.assertRaises(ReportError):
+            trailer_values(self.repo, self.base, "no-such-ref", "Test-Budget")
+
+    def test_git_without_trailer_keys_is_a_report_error(self):
+        old_output = chr(0) + "%(trailers:key=Test-Budget,valueonly,unfold)\n"
+        with mock.patch("muster.gitio.git", return_value=old_output), self.assertRaises(ReportError) as caught:
+            trailer_values(self.repo, self.base, "HEAD", "Test-Budget")
+        self.assertEqual(str(caught.exception), "git log does not support trailer keys (git 2.22 or newer is needed)")
+
+
 class GitNotRunnableTest(GitRepoCase):
     def test_os_error_becomes_report_error(self):
         calls = {
@@ -800,6 +857,12 @@ class GitNotRunnableTest(GitRepoCase):
                 with self.assertRaises(ReportError) as caught:
                     call()
                 self.assertEqual(str(caught.exception), "git diff could not run: synthetic reason")
+
+    def test_trailer_values_gives_the_reason_of_the_os_error(self):
+        error = FileNotFoundError(2, "synthetic reason")
+        with mock.patch("muster.gitio.subprocess.run", side_effect=error), self.assertRaises(ReportError) as caught:
+            trailer_values(self.root, "HEAD~1", "HEAD", "Test-Budget")
+        self.assertEqual(str(caught.exception), "git log could not run: synthetic reason")
 
     def test_missing_folder_becomes_report_error(self):
         gone = self.root / "gone"

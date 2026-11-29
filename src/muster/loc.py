@@ -15,21 +15,28 @@ added and deleted in each group since the merge base: git's numstat of the chang
 line of an untracked file. A path is grouped by its name, not by the files on disk, so a deleted file
 gives deleted lines and a rename across groups is a deletion and an addition; only a path of the LOC
 set with a language counts, and an untracked one only when the walk of the set took it as a file. A
-base without a merge base, or a git failure, leaves the split out with a note. The command never has
-a violation: --strict changes the exit only for an input error.
+base without a merge base, or a git failure, leaves the split out with a note.
+
+The split also weighs the change against the test budget: the added lines of test and test-support
+over budget_ratio times the added main lines and over budget_grace_lines. A change over it is
+justified by the values of its budget_trailer in the commits since the merge base, which git's own
+trailer parser reads; over it without one gives a warning. Over the budget is a flag of kind
+`budget`, never a violation. The command never has a violation: --strict changes the exit only for
+an input error.
 """
 
 from __future__ import annotations
 
 import argparse
 import posixpath
+from fractions import Fraction
 
 from muster.config import Config, ConfigError, require
 from muster.coverage import ref_argument
-from muster.gitio import binary_counts_since, count_file_lines, numstat_since, untracked_under
+from muster.gitio import binary_counts_since, count_file_lines, numstat_since, trailer_values, untracked_under
 from muster.lang import Language, count_file, language_of
 from muster.paths import group_of, in_loc_set, loc_set
-from muster.report import Report, ReportError, code_span, md_path
+from muster.report import Report, ReportError, code_span, md_path, one_line
 
 HELP = "lines of code: main, test, test-support (trend only)"
 GROUPS = ("main", "test", "test-support")
@@ -136,6 +143,61 @@ def _split(
     return change
 
 
+def over_budget(test: int, main: int, ratio: float, grace: int) -> bool:
+    """Whether `test` added test lines are over the budget for `main` added main lines: above
+    `ratio` times them, compared exactly with the ratio as the profile gives it, and above `grace`.
+    Equality is not over."""
+    return test > Fraction(repr(ratio)) * main and test > grace
+
+
+def _budget(args: argparse.Namespace, cfg: Config, rep: Report, change: dict | None) -> dict | None:
+    """The test budget of the change split into the Markdown, the annotation and the flag; None, with
+    a note, when there is no split. The trailer is read only over the budget, and a failure to read
+    it leaves the change unjustified, with a note."""
+    if change is None:
+        rep.md += ["Test budget not evaluated.", ""]
+        return None
+    test = change["test"][0] + change["test-support"][0]
+    main = change["main"][0]
+    ratio, grace, trailer = cfg.budget_ratio, cfg.budget_grace_lines, cfg.budget_trailer
+    over = over_budget(test, main, ratio, grace)
+    justification: list[str] | None = None  # None within the budget and when the trailer is not read
+    failure = None
+    if over:
+        try:
+            justification = trailer_values(cfg.root, args.base_commit, args.head_commit, trailer)
+        except ReportError as exc:
+            failure = str(exc)
+    start = f"Test budget: {test} test lines for {main} main lines (budget {ratio!r}x, grace {grace} lines): "
+    if not over:
+        rep.md.append(start + "within budget.")
+    elif justification:
+        rep.md.append(start + "over budget, justified: " + ", ".join(code_span(value) for value in justification) + ".")
+    else:
+        rep.md.append(start + f"over budget, without a {trailer}: trailer in {code_span(args.base_commit[:10])}..HEAD.")
+    if failure is not None:
+        rep.md += ["", f"Test budget justification not read: {code_span(failure)}"]
+    rep.md.append("")
+    if over:
+        amounts = f"{test} test lines for {main} main lines, over the budget of {ratio!r}x and {grace} lines"
+        if justification:
+            detail = f"{amounts}; justified by a {trailer}: trailer"
+        else:
+            reason = f"no {trailer}: trailer" if failure is None else f"test budget justification not read: {failure}"
+            detail = one_line(f"{amounts}; not justified: {reason}")
+            rep.annotate("warning", "Test budget", f"{amounts}; justify it with a {trailer}: trailer")
+        rep.flag("budget", "info", None, (f"{test}/{main}",), detail)
+    return {
+        "test": test,
+        "main": main,
+        "ratio": ratio,
+        "grace": grace,
+        "trailer": trailer,
+        "over": over,
+        "justification": justification,
+    }
+
+
 def run(args: argparse.Namespace, cfg: Config, rep: Report) -> None:
     """Count the LOC set by group; the command line has set args.base_commit when --base was given."""
     require(cfg, "source.roots", "source.include")
@@ -186,7 +248,10 @@ def run(args: argparse.Namespace, cfg: Config, rep: Report) -> None:
         rep.md += ["**ERROR**: some files of the LOC set are not counted:", ""]
         rep.md.extend(f"- {code_span(error)}" for error in errors)
         rep.md.append("")
-    change = _split(args, cfg, rep, langs, set(files)) if args.base is not None else None
+    change = budget = None
+    if args.base is not None:
+        change = _split(args, cfg, rep, langs, set(files))
+        budget = _budget(args, cfg, rep, change)
     for error in errors:
         rep.errored("Lines of code", error)
     ratio_text = f", test/main {test_ratio:.2f}" if test_ratio is not None else ""
@@ -200,5 +265,6 @@ def run(args: argparse.Namespace, cfg: Config, rep: Report) -> None:
         "test_ratio": test_ratio,
         "all_ratio": all_ratio,
         "change": change,
+        "budget": budget,
         "uncounted": uncounted,
     }
