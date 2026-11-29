@@ -43,7 +43,7 @@ Renaming or deleting a listed file or its unit test updates the allowlist in the
 
 The ratio of test lines to production lines is reported as a trend and is never a gate. It must not become a reason to under-test.
 
-Per change, added test lines should stay at about one times the production lines the change adds, with a small grace allowance. A change over budget is not a failure. It needs a written justification inside the change itself, for example a commit trailer.
+Per change, added test lines should stay at about one times the production lines the change adds, with a small grace allowance. By default the budget is 1.0 times and the grace allowance 50 lines; the profile changes them. A change over budget is not a failure. It needs a written justification inside the change itself: a commit trailer, by default Test-Budget: followed by the reason.
 
 ## 8. Removing tests is proven with coverage-diff and mutation-diff
 

@@ -34,6 +34,11 @@ DEFAULT_DELTA_LINE, DEFAULT_DELTA_BRANCH = 0.80, 0.80
 DEFAULT_WARN_S, DEFAULT_ERROR_S = 240, 300
 # The mutation thresholds of test strength that apply where the profile sets none (POLICY.md, point 6).
 DEFAULT_MUTATION_THRESHOLD, DEFAULT_MUTATION_TARGET = 0.60, 0.70
+# The per-change test budget that applies where the profile sets none (POLICY.md, point 7): the
+# ratio of added test lines to added main lines, the grace allowance in lines and the key of the
+# commit trailer that justifies a change over it.
+DEFAULT_BUDGET_RATIO, DEFAULT_BUDGET_GRACE_LINES = 1.0, 50
+DEFAULT_BUDGET_TRAILER = "Test-Budget"
 
 
 class ConfigError(FatalError):
@@ -47,6 +52,8 @@ Check = Callable[[str, Any], None]
 _BARE_KEY = re.compile(r"[A-Za-z0-9_-]+")
 _DRIVE = re.compile(r"[A-Za-z]:")
 SHA256 = re.compile(r"[0-9a-f]{64}")  # a SHA-256 digest in lower-case hex (the profile, the snapshot)
+# A trailer key as the format of `git log` takes it as it is: ASCII letters, digits and -.
+TRAILER_KEY = re.compile(r"[A-Za-z0-9][A-Za-z0-9-]*", re.ASCII)
 _MISSING = object()
 # The range of a TOML integer: 64-bit signed.
 INT_MIN, INT_MAX = -(2**63), 2**63 - 1
@@ -332,7 +339,7 @@ SCHEMA: dict[str, Check] = {
             "test_support": _GLOBS,
             "budget_ratio": _POSITIVE,
             "budget_grace_lines": _COUNT,
-            "budget_trailer": string(),
+            "budget_trailer": string(pattern=TRAILER_KEY, shape="a trailer key (letters, digits and -)"),
         }
     ),
     "mutation": table(
@@ -632,6 +639,18 @@ class Config:
     @property
     def loc_test_support(self) -> list[str]:
         return self.get("loc.test_support", [])
+
+    @property
+    def budget_ratio(self) -> float:
+        return self.get("loc.budget_ratio", DEFAULT_BUDGET_RATIO)
+
+    @property
+    def budget_grace_lines(self) -> int:
+        return self.get("loc.budget_grace_lines", DEFAULT_BUDGET_GRACE_LINES)
+
+    @property
+    def budget_trailer(self) -> str:
+        return self.get("loc.budget_trailer", DEFAULT_BUDGET_TRAILER)
 
     @property
     def languages(self) -> list[Language]:

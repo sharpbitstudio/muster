@@ -11,15 +11,17 @@ import contextlib
 import io
 import json
 import os
+import re
 import subprocess
 import tempfile
 import unittest
 from dataclasses import dataclass
+from fractions import Fraction
 from pathlib import Path
 from unittest import mock
 
 from muster import cli, gitio, loc, policy
-from muster.config import Config, load
+from muster.config import DEFAULT_BUDGET_GRACE_LINES, DEFAULT_BUDGET_RATIO, DEFAULT_BUDGET_TRAILER, Config, load
 from muster.report import Report, ReportError, code_span
 
 IDENTITY = (
@@ -34,6 +36,9 @@ LEDGER = f"{MAIN}/Ledger.java"
 ENGINE_TEST = f"{TESTS}/EngineTest.java"
 MOVED = f"{TESTS}/Archive.java"
 CLOCK = f"{TESTS}/support/Clock.java"
+PARSER = f"{MAIN}/Parser.java"
+PARSER_TEST = f"{TESTS}/ParserTest.java"
+REPO_ROOT = Path(__file__).resolve().parents[1]
 PROFILE = """\
 schema = 1
 
@@ -206,7 +211,7 @@ class CountTest(LocCase):
         outcome = self.quiet()
         self.assertEqual(outcome.counts(), {"main": (1, 10), "test": (1, 2), "test-support": (0, 0)})
         self.assertEqual((outcome.data["test_ratio"], outcome.data["all_ratio"]), (0.2, 0.2))
-        self.assertEqual((outcome.data["change"], outcome.data["uncounted"]), (None, {}))
+        self.assertEqual((outcome.data["change"], outcome.data["budget"], outcome.data["uncounted"]), (None, None, {}))
         self.assertEqual(outcome.verdict, "loc: main 10, test 2, test-support 0, test/main 0.20")
         self.assertEqual(outcome.env["base"], None)
         expected = (
@@ -453,6 +458,151 @@ class SubfolderTest(ChangeSplitTest):
     SUBFOLDER = "service"
 
 
+class OverBudgetTest(unittest.TestCase):
+    def test_boundaries_and_the_exact_ratio(self):
+        cases = [
+            ((60, 60, 1.0, 50), False),  # test equal to ratio times main
+            ((50, 0, 1.0, 50), False),  # test equal to the grace allowance
+            ((61, 60, 1.0, 50), True),
+            ((51, 0, 1.0, 50), True),
+            ((51, 60, 1.0, 50), False),
+            ((3, 10, 0.3, 0), False),  # the ratio as the profile gives it, not its binary value
+            ((4, 10, 0.3, 0), True),
+            ((1, 10, 0.1, 0), False),
+            ((2, 10, 0.1, 0), True),
+            ((5, 2, 2, 0), True),  # an integer ratio
+        ]
+        for (test, main, ratio, grace), over in cases:
+            with self.subTest(test=test, main=main, ratio=ratio, grace=grace):
+                self.assertIs(loc.over_budget(test, main, ratio, grace), over)
+        self.assertGreater(3, Fraction(0.3) * 10)  # so a binary ratio would take 3 for 10 as over
+
+
+REASON = "the parser needs a table of cases"
+
+
+class BudgetTest(LocCase):
+    """The test budget of the change split: the added test and test-support lines against the added
+    main lines, and the Test-Budget trailers of the commits since the merge base."""
+
+    def commit_on_feature(self, message: str) -> None:
+        message_file = self.root / "message.txt"
+        message_file.write_bytes(message.encode("ascii"))
+        self.git("add", "-A")
+        self.git("commit", "-q", "--allow-empty", "-F", str(message_file))
+
+    def add_lines(self, main: int, test: int, support: int) -> None:
+        self.write(PARSER, java_lines(main))
+        self.write(PARSER_TEST, java_lines(test))
+        self.write(CLOCK, java_lines(support))
+
+    @staticmethod
+    def budget_line(test: int, main: int, end: str, ratio: str = "1.0", grace: int = 50) -> str:
+        return f"Test budget: {test} test lines for {main} main lines (budget {ratio}x, grace {grace} lines): {end}\n"
+
+    @staticmethod
+    def flags(outcome: Outcome) -> list[tuple]:
+        return [(f["id"], f["severity"], f["section"], f["path"], f["detail"]) for f in outcome.env["flags"]]
+
+    def budget(self, test: int, main: int, over: bool, justification, ratio=1.0, grace=50) -> dict:
+        return {
+            "test": test, "main": main, "ratio": ratio, "grace": grace, "trailer": "Test-Budget", "over": over,
+            "justification": justification,
+        }  # fmt: skip
+
+    OVER = "60 test lines for 0 main lines, over the budget of 1.0x and 50 lines"
+    WARNING = f"::warning title=Test budget::{OVER}; justify it with a Test-Budget: trailer"
+
+    def test_within_budget_has_no_annotation_and_no_flag(self):
+        cases = [
+            ("", (60, 40, 20), "1.0", 50),
+            ("budget_ratio = 0.3\nbudget_grace_lines = 0\n", (10, 3, 0), "0.3", 0),
+        ]
+        for profile, (main, test, support), ratio, grace in cases:
+            with self.subTest(ratio=ratio):
+                self.write("muster.toml", PROFILE + profile)
+                self.add_lines(main, test, support)
+                with mock.patch("muster.loc.trailer_values") as spy:
+                    outcome = self.quiet("--base", "main")
+                spy.assert_not_called()
+                line = self.budget_line(test + support, main, "within budget.", ratio, grace)
+                self.assertIn(f"| test-support | {support} | 0 |\n\n{line}\n", outcome.summary)
+                self.assertEqual(self.flags(outcome), [])
+                expected = self.budget(test + support, main, False, None, float(ratio), grace)
+                self.assertEqual(outcome.data["budget"], expected)
+
+    def test_over_budget_justified_by_trailers(self):
+        self.add_lines(0, 40, 20)
+        self.commit_on_feature(f"Add the parser cases\n\nWhy they are needed.\n\nTest-Budget: {REASON}\nRefs: #12\n")
+        self.commit_on_feature("Tidy the parser cases\n\nRefs: #12\n")
+        self.write(PARSER_TEST, java_lines(45))
+        self.commit_on_feature("Add the printer cases\n\nRefs: #12\nTest-Budget: the printer has many shapes\n")
+        outcome = self.quiet("--base", "main")
+        end = f"over budget, justified: `{REASON}`, `the printer has many shapes`."
+        self.assertIn(self.budget_line(65, 0, end), outcome.summary)
+        detail = "65 test lines for 0 main lines, over the budget of 1.0x and 50 lines; "
+        detail += "justified by a Test-Budget: trailer"
+        self.assertEqual(self.flags(outcome), [("budget::65/0#1", "info", "loc", None, detail)])
+        expected = self.budget(65, 0, True, [REASON, "the printer has many shapes"])
+        self.assertEqual(outcome.data["budget"], expected)
+
+    def test_over_budget_without_a_trailer_warns_and_never_fails(self):
+        self.add_lines(0, 40, 20)
+        self.commit_on_feature("Add the parser cases\n\nRefs: #12\n")
+        base = self.git("merge-base", "main", "HEAD")
+        for options in ([], ["--strict"]):
+            with self.subTest(options=options):
+                outcome = self.loc("--base", "main", *options)
+                self.assertEqual((outcome.code, outcome.annotations), (0, [self.WARNING]))
+                self.assertEqual((outcome.section["verdict"], outcome.section["violation"]), ("warn", False))
+                self.assertEqual((outcome.section["violations"], outcome.section["errors"]), ([], []))
+                end = f"over budget, without a Test-Budget: trailer in `{base[:10]}`..HEAD."
+                self.assertIn(self.budget_line(60, 0, end), outcome.summary)
+                detail = f"{self.OVER}; not justified: no Test-Budget: trailer"
+                self.assertEqual(self.flags(outcome), [("budget::60/0#1", "info", "loc", None, detail)])
+                self.assertEqual(outcome.data["budget"], self.budget(60, 0, True, []))
+                self.assertEqual(outcome.verdict, "loc: main 10, test 42, test-support 20, test/main 4.20")
+
+    def test_trailer_not_read_keeps_the_change_over_budget(self):
+        self.add_lines(0, 60, 0)
+        base = self.git("merge-base", "main", "HEAD")
+        with mock.patch("muster.loc.trailer_values", side_effect=ReportError("git log failed: synthetic")):
+            outcome = self.loc("--base", "main")
+        self.assertEqual((outcome.code, outcome.annotations), (0, [self.WARNING]))
+        end = f"over budget, without a Test-Budget: trailer in `{base[:10]}`..HEAD."
+        note = "Test budget justification not read: `git log failed: synthetic`\n"
+        self.assertIn(self.budget_line(60, 0, end) + "\n" + note, outcome.summary)
+        detail = f"{self.OVER}; not justified: test budget justification not read: git log failed: synthetic"
+        self.assertEqual(self.flags(outcome), [("budget::60/0#1", "info", "loc", None, detail)])
+        self.assertEqual(outcome.data["budget"], self.budget(60, 0, True, None))
+
+    def test_not_evaluated_without_a_split(self):
+        self.add_lines(0, 60, 0)
+        cases = [
+            (["--base", "no-such-ref"], None, "No merge-base with `no-such-ref`: change split not computed."),
+            (["--base", "main"], ReportError("git diff failed: boom"),
+             "LOC change split not computed: `git diff failed: boom`"),
+        ]  # fmt: skip
+        for options, failure, line in cases:
+            with self.subTest(options=options):
+                with mock.patch("muster.loc.numstat_since", side_effect=failure, wraps=gitio.numstat_since):
+                    outcome = self.quiet(*options)
+                self.assertIn(f"{line}\n\nTest budget not evaluated.\n", outcome.summary)
+                self.assertEqual((outcome.data["change"], outcome.data["budget"]), (None, None))
+                self.assertEqual(self.flags(outcome), [])
+
+
+class BudgetDefaultsTest(unittest.TestCase):
+    def test_policy_text_names_the_default_budget(self):
+        text = (REPO_ROOT / "POLICY.md").read_bytes().decode("ascii")
+        point = text.split("## 7. ", 1)[1].split("\n## ", 1)[0]
+        pattern = r"By default the budget is ([0-9.]+) times and the grace allowance ([0-9]+) lines;"
+        pattern += r" the profile changes them\."
+        self.assertEqual(re.findall(pattern, point), [(repr(DEFAULT_BUDGET_RATIO), str(DEFAULT_BUDGET_GRACE_LINES))])
+        trailer = re.findall(r"a commit trailer, by default ([A-Za-z0-9-]+): followed by the reason\.", point)
+        self.assertEqual(trailer, [DEFAULT_BUDGET_TRAILER])
+
+
 class InputErrorTest(LocCase):
     """A file without a language or that cannot be read is an input error: listed, not counted;
     exit 0, and 1 with --strict or --fail-on-error, never 3. The table stays; the verdict names the first error."""
@@ -557,6 +707,12 @@ class ProfileTest(LocCase):
         self.write("muster.toml", PROFILE.replace('tests = ["src/test/java"]\n', ""))
         outcome = self.quiet()
         self.assertEqual(outcome.counts(), {"main": (1, 10), "test": (0, 0), "test-support": (0, 0)})
+
+    def test_budget_trailer_that_is_no_trailer_key_is_a_config_error(self):
+        self.write("muster.toml", PROFILE + 'budget_trailer = "Test Budget"\n')
+        code, env = self.json_main("loc", "--base", "main")
+        message = "muster.toml: loc.budget_trailer: must be a trailer key (letters, digits and -)"
+        self.assertEqual((code, env["error"]), (2, {"kind": "config", "message": message}))
 
     def test_missing_folder_is_a_config_error(self):
         self.write("muster.toml", PROFILE.replace('tests = ["src/test/java"]', 'tests = ["src/test/kotlin"]'))
