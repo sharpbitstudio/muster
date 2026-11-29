@@ -6,6 +6,7 @@ Every sample is synthetic. Non-ASCII and control characters are built at run tim
 """
 
 import os
+import re
 import sys
 import tempfile
 import unittest
@@ -399,12 +400,38 @@ class LanguagesTest(unittest.TestCase):
         self.assertEqual((markup.line_comment, markup.block_comment), (None, ("<!--", "-->")))
 
     def test_java_entry_adds_extensions_and_keeps_its_counter(self):
-        entry = {"name": "java", "extensions": [".java", ".jav", ".jav"], "skip_patterns": ["@Disabled"]}
+        patterns = ["@Ignore\\b", "@Skipped", "@Disabled", "@Skipped"]
+        entry = {"name": "java", "extensions": [".java", ".jav", ".jav"], "skip_patterns": patterns}
         (java,) = languages([entry])
         self.assertEqual(java.extensions, (".java", ".jav"))
-        self.assertEqual(java.skip_patterns, ("@Disabled",))
+        # after the built-in patterns; one listed again is kept once
+        self.assertEqual(java.skip_patterns, ("@Disabled\\b", "@Ignore\\b", "@Skipped", "@Disabled"))
         self.assertIs(java.counter, java_loc)
         self.assertIs(language_of("src/main/java/org/example/app/Old.jav", [java]), java)
+
+    def test_built_in_java_skip_patterns(self):
+        self.assertEqual(BUILT_IN[JAVA].skip_patterns, ("@Disabled\\b", "@Ignore\\b"))
+        (java,) = languages([{"name": "java", "skip_patterns": []}])
+        self.assertEqual(java.skip_patterns, ("@Disabled\\b", "@Ignore\\b"))  # no entry removes one
+        cases = {
+            "    @Disabled": True,
+            '    @Disabled("flaky")': True,
+            "    @Ignore": True,
+            "    // @Disabled": True,  # comments are not stripped
+            "    @DisabledOnOs(OS.WINDOWS)": False,
+            "    @IgnoreRest": False,
+            "    @Test": False,
+        }
+        patterns = [re.compile(pattern) for pattern in java.skip_patterns]
+        for line, marker in cases.items():
+            with self.subTest(line=line):
+                self.assertEqual(any(pattern.search(line) for pattern in patterns), marker)
+
+    def test_new_language_has_only_its_own_skip_patterns(self):
+        _, python = languages([{"name": "python", "extensions": [".py"], "skip_patterns": ["@skip\\b"]}])
+        self.assertEqual(python.skip_patterns, ("@skip\\b",))
+        _, plain = languages([{"name": "plain", "extensions": [".txt"]}])
+        self.assertEqual(plain.skip_patterns, ())
 
     def test_java_entry_without_extensions(self):
         (java,) = languages([{"name": "java", "line_comment": "//"}])

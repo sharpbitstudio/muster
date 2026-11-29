@@ -15,6 +15,7 @@ from pathlib import Path
 from unittest import mock
 
 from muster.gitio import (
+    added_lines,
     binary_counts_since,
     count_file_lines,
     diff_since,
@@ -404,6 +405,39 @@ class ParseDiffTest(unittest.TestCase):
         self.assertEqual(parse_diff(text, ""), {ENGINE: {1}, TOKEN: {3}})
 
 
+class AddedLinesTest(unittest.TestCase):
+    def test_text_of_each_added_line_in_diff_order(self):
+        lines = (
+            *file_header(TOKEN_CHECK),
+            "@@ -2 +2,2 @@",
+            "-    old();",
+            "+    @Disabled",
+            "++ plus inside",
+            "@@ -9,0 +11 @@",
+            "+    last();",
+            f"diff --git a/{ENGINE} b/{ENGINE}",
+            "deleted file mode 100644",
+            "index 1111111..0000000",
+            f"--- a/{ENGINE}",
+            "+++ /dev/null",
+            "@@ -1 +0,0 @@",
+            "-gone",
+        )
+        expected = {TOKEN_CHECK: [(2, "    @Disabled"), (3, "+ plus inside"), (11, "    last();")]}
+        for end in ("\n", "\r\n"):
+            with self.subTest(end=repr(end)):
+                self.assertEqual(added_lines(diff_text(*lines, end=end), ""), expected)
+
+    def test_only_one_trailing_cr_is_dropped(self):
+        text = diff_text(*file_header(TOKEN_CHECK), "@@ -0,0 +1,2 @@", "+one\r\r", "+two\rmore", end="\r\n")
+        self.assertEqual(added_lines(text, ""), {TOKEN_CHECK: [(1, "one\r\r"), (2, "two\rmore")]})
+
+    def test_parse_diff_is_its_projection(self):
+        text = diff_text(*file_header(ENGINE), "@@ -4 +5 @@", "-old", "+new", "@@ -9,0 +11,2 @@", "+a", "+b")
+        self.assertEqual(added_lines(text, "src/"), {ENGINE[4:]: [(5, "new"), (11, "a"), (12, "b")]})
+        self.assertEqual(parse_diff(text, "src/"), {ENGINE[4:]: {5, 11, 12}})
+
+
 class CountFileLinesTest(unittest.TestCase):
     def test_counts_records(self):
         folder = Path(self.enterContext(tempfile.TemporaryDirectory()))
@@ -472,6 +506,26 @@ class DiffSinceTest(ChangesRepoCase):
             self.write(self.repo, path, "edited\n")
         changed = parse_diff(diff_since(self.repo, base, [GLOB_FOLDER]), "")
         self.assertEqual(changed, {GLOB_FOLDER_FILE: {1}})
+
+
+class NoFoldersTest(GitRepoCase):
+    """Without folders the change helpers run no git, which with no pathspec would take the whole
+    repository."""
+
+    def test_diff_since_is_empty(self):
+        with mock.patch("muster.gitio.subprocess.run") as run:
+            self.assertEqual(diff_since(self.root, "HEAD", []), "")
+        run.assert_not_called()
+
+    def test_untracked_under_is_empty(self):
+        with mock.patch("muster.gitio.subprocess.run") as run:
+            self.assertEqual(untracked_under(self.root, []), [])
+        run.assert_not_called()
+
+    def test_numstat_since_is_empty(self):
+        with mock.patch("muster.gitio.subprocess.run") as run:
+            self.assertEqual(numstat_since(self.root, "HEAD", []), [])
+        run.assert_not_called()
 
 
 class UntrackedUnderTest(ChangesRepoCase):

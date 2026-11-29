@@ -1,5 +1,5 @@
 """JUnit XML reports: the start and the duration of each test suite, the window check of the
-times of a run, and the test cases under a folder of reports.
+times of a run, the totals of the test cases, and the test cases under a folder of reports.
 
 The root element is <testsuite> or <testsuites>. A suite without a timestamp is skipped; a
 timestamp without a zone is UTC.
@@ -13,6 +13,7 @@ import os
 import posixpath
 import re
 import stat
+import xml.etree.ElementTree as ET
 from collections import Counter
 from dataclasses import dataclass
 from pathlib import Path
@@ -70,12 +71,19 @@ def _seconds(text: str | None, file: str, suite: str) -> float:
     return value
 
 
-def _file_suites(root: Path, file: str) -> list[Suite]:
+def _report(root: Path, file: str) -> ET.Element:
+    """The root element of the repository-relative JUnit file; a file that is not a regular file,
+    cannot be read or parsed, or has another root element is a ReportError."""
     if not os.path.isfile(root / file):  # a literal path of tests.results may name a folder
         raise ReportError(f"{file}: not a file")
     document = read_xml(root / file, file)
     if document.tag not in _ROOTS:
         raise ReportError(f"{file}: not a JUnit report, the root element is <{document.tag}>")
+    return document
+
+
+def _file_suites(root: Path, file: str) -> list[Suite]:
+    document = _report(root, file)
     suites: list[Suite] = []
     for element in document.iter("testsuite"):
         stamp = element.get("timestamp")
@@ -108,6 +116,49 @@ def read_suites(root: Path, files: list[str], errors: list[str] | None = None) -
                 raise
             errors.append(str(exc))
     return suites
+
+
+@dataclass(frozen=True)
+class Counts:
+    """The totals of the test cases of a set of JUnit files."""
+
+    tests: int = 0  # every <testcase>, at any depth
+    skipped: int = 0  # a test case with a direct <skipped> child
+    failed: int = 0  # a test case that is not skipped, with a direct <failure> or <error> child
+    suites: int = 0  # every <testsuite>, at any depth, the root element included
+
+    def __add__(self, other: Counts) -> Counts:
+        return Counts(
+            self.tests + other.tests,
+            self.skipped + other.skipped,
+            self.failed + other.failed,
+            self.suites + other.suites,
+        )
+
+
+def _file_counts(root: Path, file: str) -> Counts:
+    document = _report(root, file)
+    tests = skipped = failed = 0
+    for case in document.iter("testcase"):
+        tests += 1
+        if case.find("skipped") is not None:
+            skipped += 1
+        elif case.find("failure") is not None or case.find("error") is not None:
+            failed += 1
+    return Counts(tests, skipped, failed, sum(1 for _ in document.iter("testsuite")))
+
+
+def counts(root: Path, files: list[str], errors: list[str]) -> Counts:
+    """The totals of the test cases of the repository-relative files (Counts); no test case name is
+    needed. Each file that cannot be read adds its message to `errors`, and the other files are
+    still read; the totals are then those of the files that could be read."""
+    total = Counts()
+    for file in files:
+        try:
+            total += _file_counts(root, file)
+        except ReportError as exc:
+            errors.append(str(exc))
+    return total
 
 
 def xml_files(folder: str, errors: list[str]) -> list[str]:
