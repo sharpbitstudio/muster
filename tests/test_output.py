@@ -1,5 +1,5 @@
-"""Tests of muster.report: annotations, the verdict state, the Markdown summary and the JSON
-envelope.
+"""Tests of muster.report and muster.flags: annotations, the verdict state, the Markdown summary,
+the JSON envelope and its flags.
 
 Non-ASCII and control characters are written as escapes.
 """
@@ -12,6 +12,7 @@ from unittest import mock
 
 from muster import __version__, report
 from muster.config import ConfigError, validate
+from muster.flags import SEVERITIES, Flag, encode, identity, with_ids
 from muster.report import (
     Report,
     cap_markdown,
@@ -440,6 +441,120 @@ class EnvelopeTest(unittest.TestCase):
     def test_error_set_is_error(self):
         env = envelope("coverage", exit_code=0, sections=[section("coverage", "pass")], error=("usage", "x"))
         self.assertEqual(env["verdict"], "error")
+
+
+def flagged(section: str, kind: str, path: str | None, *subject: str, severity: str = "weakening") -> Flag:
+    return Flag(kind, severity, section, path, subject, f"{kind} in {section}")
+
+
+class FlagRecordTest(unittest.TestCase):
+    def test_severity_is_weakening_or_info(self):
+        self.assertEqual(SEVERITIES, ("weakening", "info"))
+        for severity in SEVERITIES:
+            self.assertEqual(flagged("tests", "probe", None, severity=severity).severity, severity)
+        for severity in ("warning", "Info", ""):
+            with self.subTest(severity=severity), self.assertRaises(ValueError):
+                flagged("tests", "probe", None, severity=severity)
+
+    def test_encode(self):
+        cases = {"%": "%25", ":": "%3A", "#": "%23", "%3A": "%253A", "a:b#c%d": "a%3Ab%23c%25d", "src/app": "src/app"}
+        for part, expected in cases.items():
+            with self.subTest(part=part):
+                self.assertEqual(encode(part), expected)
+
+    def test_identity_keeps_compound_subjects_apart(self):
+        one = flagged("policy", "skip-pattern-removed", "muster.toml", "java:aux", "marker")
+        two = flagged("policy", "skip-pattern-removed", "muster.toml", "java", "aux:marker")
+        self.assertEqual(identity(one), "skip-pattern-removed:muster.toml:java%3Aaux:marker")
+        self.assertEqual(identity(two), "skip-pattern-removed:muster.toml:java:aux%3Amarker")
+        odd = flagged("tests", "skip-marker", "src/odd:name#1.py", "abc")
+        self.assertEqual(identity(odd), "skip-marker:src/odd%3Aname%231.py:abc")
+        self.assertEqual(identity(flagged("tests", "count-drop", None, "9->7")), "count-drop::9->7")
+
+    def test_ids_count_each_identity_in_the_list(self):
+        flags = [
+            flagged("tests", "skip-marker", "src/app.py", "abc"),
+            flagged("tests", "skip-marker", "src/app.py", "def"),
+            flagged("tests", "skip-marker", "src/app.py", "abc"),
+            flagged("policy", "skip-marker", "src/app.py", "abc", severity="info"),
+        ]
+        items = with_ids(flags)
+        ids = [item["id"] for item in items]
+        self.assertEqual(
+            ids,
+            [
+                "skip-marker:src/app.py:abc#1",
+                "skip-marker:src/app.py:def#1",
+                "skip-marker:src/app.py:abc#2",
+                "skip-marker:src/app.py:abc#3",
+            ],
+        )
+        self.assertEqual(
+            items[3],
+            {
+                "id": "skip-marker:src/app.py:abc#3",
+                "kind": "skip-marker",
+                "severity": "info",
+                "section": "policy",
+                "path": "src/app.py",
+                "detail": "skip-marker in policy",
+            },
+        )
+        self.assertIsNone(with_ids([flagged("loc", "budget", None, "1/2")])[0]["path"])
+        self.assertEqual(with_ids([]), [])
+
+
+class ReportFlagTest(unittest.TestCase):
+    def test_flag_changes_no_state(self):
+        for strict in (False, True):
+            for severity in SEVERITIES:
+                with self.subTest(strict=strict, severity=severity):
+                    rep = Report("tests", strict=strict)
+                    rep.flag("skip-marker", severity, "src/app.py", ["abc", "def"], "a marker")
+                    expected = Flag("skip-marker", severity, "tests", "src/app.py", ("abc", "def"), "a marker")
+                    self.assertEqual(rep.flags, [expected])
+                    self.assertEqual((rep.violation, rep.warned, rep.annotations), (False, False, []))
+                    self.assertEqual((rep.violations, rep.errors), ([], []))
+                    self.assertEqual(rep.section_verdict(), "pass")
+
+    def test_no_flags_by_default(self):
+        self.assertEqual(Report("tests").flags, [])
+
+
+class EnvelopeFlagsTest(unittest.TestCase):
+    def test_no_flags_keeps_the_envelope(self):
+        env = envelope("coverage", exit_code=0, sections=[section("coverage", "warn")])
+        self.assertEqual(env["flags"], [])
+        self.assertTrue(json_text(env).endswith('\n  "flags": []\n}\n'))
+
+    def test_flags_in_section_order_with_ids(self):
+        tests, loc = Report("tests"), Report("loc")
+        tests.flag("skip-marker", "weakening", "src/app.py", ["abc"], "first")
+        loc.flag("budget", "info", None, ["1/2"], "budget")
+        tests.flag("skip-marker", "weakening", "src/app.py", ["abc"], "second")
+        policy = Report("policy")
+        policy.flag("skip-marker", "weakening", "src/app.py", ["abc"], "third")
+        env = envelope("check", exit_code=0, sections=[tests, loc, policy])
+        ids = [(item["section"], item["id"]) for item in env["flags"]]
+        expected = [
+            ("tests", "skip-marker:src/app.py:abc#1"),
+            ("tests", "skip-marker:src/app.py:abc#2"),
+            ("loc", "budget::1/2#1"),
+            ("policy", "skip-marker:src/app.py:abc#3"),
+        ]
+        self.assertEqual(ids, expected)
+        self.assertEqual([item["detail"] for item in env["flags"]], ["first", "second", "budget", "third"])
+        self.assertEqual(env["verdict"], "pass")
+
+    def test_flags_stay_on_an_error_exit(self):
+        rep = Report("tests")
+        rep.flag("count-drop", "weakening", None, ["9->7"], "fewer tests ran")
+        for code in (2, 3):
+            with self.subTest(code=code):
+                env = envelope("tests", exit_code=code, sections=[rep], error=("config", "bad key"))
+                self.assertEqual([item["id"] for item in env["flags"]], ["count-drop::9->7#1"])
+                self.assertEqual(env["verdict"], "error")
+        self.assertEqual(envelope("tests", exit_code=2, error=("usage", "bad option"))["flags"], [])
 
 
 class JsonTextTest(unittest.TestCase):

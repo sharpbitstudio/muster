@@ -23,6 +23,7 @@ from unittest import mock
 
 from muster import cli, duration
 from muster.config import DEFAULT_ERROR_S, DEFAULT_WARN_S, Config
+from muster.report import Report, code_span
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
 IDENTITY = (
@@ -670,8 +671,16 @@ class BrokenInputTest(DurationCase):
         errors = run.section["errors"]
         self.assertEqual([error.split(":")[0] for error in errors], [f"{RESULTS}/TEST-{SUITE}.xml", RECORD])
         for error in errors:
-            self.assertIn(f"- {error}", run.summary)
+            self.assertIn(f"- {code_span(error)}\n", run.summary)
         self.assertEqual(len(run.annotations), 2)
+
+    def test_error_is_one_code_span(self):
+        rep = Report("duration")
+        text = "build/timing.json: bad `value`\nat line 2"
+        duration._errored(rep, [text], {})
+        self.assertEqual(rep.md[-1], "- `build/timing.json: bad 'value' at line 2`")
+        self.assertEqual(rep.verdict, f"duration: ERROR ({text})")
+        self.assertEqual(rep.errors, [text])
 
 
 class OutputChannelTest(DurationCase):

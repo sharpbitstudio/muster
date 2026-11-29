@@ -29,7 +29,7 @@ from muster.config import Config, require
 from muster.gitio import count_file_lines, diff_since, parse_diff, ref_problem, untracked_under
 from muster.paths import file_argument, resolve_glob
 from muster.policy import CheckedPolicy
-from muster.report import FatalError, Report, ReportError, md_path, percent_digits
+from muster.report import FatalError, Report, ReportError, code_span, md_path, percent_digits
 from muster.zones import zone_sort_key
 
 HELP = "global floor, zones table and the critical delta gate"
@@ -207,7 +207,7 @@ def _errored(rep: Report, errors: list[str], data: dict) -> None:
     rep.evaluated = False
     rep.data = {"outcome": "error", **data}
     rep.md = ["## Coverage", "", "**ERROR**: the inputs could not be read, no verdict:", ""]
-    rep.md.extend(f"- {error}" for error in errors)
+    rep.md.extend(f"- {code_span(error)}" for error in errors)
     rep.verdict = f"coverage: ERROR ({errors[0]})"
 
 
@@ -218,7 +218,7 @@ def _not_evaluated(rep: Report, problems: list[str], data: dict, note: str) -> N
         rep.violations.extend(problems)
     rep.data = {"outcome": "not-evaluated", "reasons": problems, **data}
     rep.md = ["## Coverage", "", "**Coverage not evaluated** (filtered or stale run, or missing inputs):", ""]
-    rep.md.extend(f"- {p}" for p in problems)
+    rep.md.extend(f"- {code_span(p)}" for p in problems)
     rep.annotate("warning", "Coverage", "coverage not evaluated: " + "; ".join(problems))
     rep.verdict = "coverage: NOT EVALUATED (" + "; ".join(problems) + note + ")"
 
@@ -441,7 +441,7 @@ def _delta(
                     changed[rel] = set(range(1, _line_count(cfg.root, rel) + 1))
         except ReportError as exc:
             rep.annotate("warning", "Critical delta coverage", f"delta not evaluated: {exc}")
-            rep.md.append(f"**Critical delta:** delta not evaluated: {exc}")
+            rep.md.append(f"**Critical delta:** delta not evaluated: {code_span(str(exc))}")
             return _delta_not_evaluated(rep, summary, f"delta not evaluated: {exc}")
         label = f"{md_path(args.base)} (merge-base `{base_commit[:10]}`)"
     files, uncovered, no_data, exempt = [], [], [], []

@@ -15,6 +15,7 @@ from decimal import Decimal
 from pathlib import Path
 
 from muster import __version__
+from muster.flags import Flag, with_ids
 
 SUMMARY_CAP_BYTES = 900 * 1024
 ENVELOPE_SCHEMA_VERSION = 1
@@ -56,10 +57,16 @@ class Report:
     errors: list[str] = field(default_factory=list)
     evaluated: bool = True  # False when the section could not judge (a missing base, no measurement)
     warned: bool = False  # an annotation of level warning or error was made
+    flags: list[Flag] = field(default_factory=list)
 
     def annotate(self, level: str, title: str, message: str) -> None:
         self.warned = self.warned or level in ("warning", "error")
         self.annotations.append(f"::{level} title={escape_property(title)}::{escape_data(message)}")
+
+    def flag(self, kind: str, severity: str, path: str | None, subject: Sequence[str], detail: str) -> None:
+        """A flag of this section. It changes no exit code, no violation and no verdict, and makes no
+        annotation: a section that flags a weakening makes its own warning."""
+        self.flags.append(Flag(kind, severity, self.name, path, tuple(subject), detail))
 
     def violated(self, title: str, message: str) -> None:
         """A gate violation: a warning without --strict, an error (and exit 1) under --strict."""
@@ -169,7 +176,8 @@ def envelope(
     base: dict | None = None,
 ) -> dict:
     """The JSON envelope of one run. `error` is (kind, message) on exit 2 or 3; `base` is the
-    {"ref", "commit"} of --base, or None without it."""
+    {"ref", "commit"} of --base, or None without it. The flags of the sections follow, in the order
+    of the sections, with their ids, on every exit code."""
     items = [rep.section(exit_code) for rep in sections]
     if exit_code in (2, 3) or error is not None:
         verdict = "error"
@@ -185,7 +193,7 @@ def envelope(
         "exit_code": exit_code,
         "error": None if error is None else {"kind": error[0], "message": error[1]},
         "sections": items,
-        "flags": [],
+        "flags": with_ids([flag for rep in sections for flag in rep.flags]),
     }
 
 

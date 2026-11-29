@@ -875,7 +875,7 @@ class OutputTest(DiffCase):
         argv = ["coverage-diff", "--before", "before.xml", "--after", "after.xml"]
         argv += ["--junit-before", "junit-before", "--junit-after", "junit-after", "--json-out", target]
         for case, extra in (("a run", []), ("argparse fails", ["--strict-only", "bogus"])):
-            with self.subTest(case=case), mock.patch.object(cli, "_same_file", wraps=cli._same_file) as same:
+            with self.subTest(case=case), mock.patch.object(cli, "same_file", wraps=cli.same_file) as same:
                 code, _, err = self.main(*argv, *extra)
                 self.assertEqual(code, 2, err)
                 self.assertIn(f"error: --json-out {target} is the JUnit file {target}\n", err)

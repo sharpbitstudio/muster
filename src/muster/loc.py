@@ -29,7 +29,7 @@ from muster.coverage import ref_argument
 from muster.gitio import binary_counts_since, count_file_lines, numstat_since, untracked_under
 from muster.lang import Language, count_file, language_of
 from muster.paths import group_of, in_loc_set, loc_set
-from muster.report import Report, ReportError, md_path
+from muster.report import Report, ReportError, code_span, md_path
 
 HELP = "lines of code: main, test, test-support (trend only)"
 GROUPS = ("main", "test", "test-support")
@@ -126,7 +126,7 @@ def _split(
     try:
         change = _change_by_group(cfg, langs, commit, loc_files)
     except ReportError as exc:
-        rep.md += [f"LOC change split not computed: {exc}", ""]
+        rep.md += [f"LOC change split not computed: {code_span(str(exc))}", ""]
         return None
     rep.md += [f"This change vs {md_path(args.base)} (raw lines, `git diff --numstat` + untracked):", ""]
     rep.md += ["| group | added | deleted |", "|---|---:|---:|"]
@@ -184,7 +184,7 @@ def run(args: argparse.Namespace, cfg: Config, rep: Report) -> None:
         rep.md += [f"test/main {test_ratio:.2f}; (test + test-support)/main {all_ratio:.2f}.", ""]
     if errors:
         rep.md += ["**ERROR**: some files of the LOC set are not counted:", ""]
-        rep.md.extend(f"- {error}" for error in errors)
+        rep.md.extend(f"- {code_span(error)}" for error in errors)
         rep.md.append("")
     change = _split(args, cfg, rep, langs, set(files)) if args.base is not None else None
     for error in errors:

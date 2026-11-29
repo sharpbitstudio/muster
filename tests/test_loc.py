@@ -20,7 +20,7 @@ from unittest import mock
 
 from muster import cli, gitio, loc, policy
 from muster.config import Config, load
-from muster.report import Report, ReportError
+from muster.report import Report, ReportError, code_span
 
 IDENTITY = (
     "-c", "user.name=Test",
@@ -345,9 +345,17 @@ class ChangeSplitTest(LocCase):
                     outcome = self.quiet("--base", "main", *options)
                 self.assertEqual(outcome.data["change"], None)
                 self.assertIn("| main | 2 | 13 |", outcome.summary)
-                self.assertIn("LOC change split not computed: git diff failed: boom\n", outcome.summary)
+                self.assertIn("LOC change split not computed: `git diff failed: boom`\n", outcome.summary)
                 self.assertTrue(outcome.verdict.startswith("loc: main 13, "), outcome.verdict)
                 self.assertEqual(outcome.env["base"]["commit"], self.git("merge-base", "main", "HEAD"))
+
+    def test_git_error_is_one_code_span(self):
+        failure = ReportError("git diff failed: a `quoted`\nsecond line")
+        with mock.patch("muster.loc.numstat_since", side_effect=failure):
+            outcome = self.quiet("--base", "main")
+        line = "LOC change split not computed: `git diff failed: a 'quoted' second line`\n"
+        self.assertIn(line, outcome.summary)
+        self.assertTrue(outcome.section["verdict_text"].startswith("loc: main 13, "), outcome.verdict)
 
     def test_git_that_cannot_run_keeps_the_table(self):
         real_run = subprocess.run
@@ -361,7 +369,7 @@ class ChangeSplitTest(LocCase):
             outcome = self.quiet("--base", "main")
         self.assertEqual(outcome.data["change"], None)
         self.assertEqual(outcome.env["base"], {"ref": "main", "commit": self.git("merge-base", "main", "HEAD")})
-        self.assertIn("LOC change split not computed: git diff could not run: ", outcome.summary)
+        self.assertIn("LOC change split not computed: `git diff could not run: ", outcome.summary)
         self.assertNotIn("| added |", outcome.summary)
         self.assertEqual(outcome.counts()["main"], (2, 13))
 
@@ -371,7 +379,7 @@ class ChangeSplitTest(LocCase):
         with mock.patch("muster.loc.count_file_lines", side_effect=denied):
             outcome = self.quiet("--base", "main")
         self.assertEqual(outcome.data["change"], None)
-        self.assertIn(f"LOC change split not computed: {CLOCK}: cannot read: Permission denied\n", outcome.summary)
+        self.assertIn(f"LOC change split not computed: `{CLOCK}: cannot read: Permission denied`\n", outcome.summary)
 
     def link(self, target: str, path: str, folder: bool = False) -> None:
         """A symbolic link at `path` to `target` (a folder with `folder`), relative to the link's folder."""
@@ -461,7 +469,7 @@ class InputErrorTest(LocCase):
             self.assertEqual(outcome.annotations, titled)
             self.assertIn("**ERROR**: some files of the LOC set are not counted:\n\n", outcome.summary)
             for error in errors:
-                self.assertIn(f"- {error}\n", outcome.summary)
+                self.assertIn(f"- {code_span(error)}\n", outcome.summary)
             self.assertIn("| group | files | LOC |", outcome.summary)
             self.assertEqual(outcome.verdict, f"loc: ERROR ({errors[0]})")
         return outcome
@@ -507,6 +515,15 @@ class InputErrorTest(LocCase):
                 [f"{ENGINE}: cannot read: Permission denied", f"{ENGINE_TEST}: cannot read: Permission denied"]
             )
         self.assertEqual(outcome.counts(), {"main": (0, 0), "test": (0, 0), "test-support": (0, 0)})
+
+    def test_error_is_one_code_span(self):
+        denied = PermissionError(13, "denied by `rule`\nsecond line")
+        with mock.patch("muster.lang.open", side_effect=denied, create=True):
+            outcome = self.loc()
+        self.assertIn(f"- `{ENGINE}: cannot read: denied by 'rule' second line`\n", outcome.summary)
+        self.assertEqual(outcome.section["errors"][0], f"{ENGINE}: cannot read: denied by `rule`\nsecond line")
+        verdict = f"loc: ERROR ({ENGINE}: cannot read: denied by `rule`\nsecond line)"
+        self.assertEqual(outcome.section["verdict_text"], verdict)
 
     @unittest.skipIf(os.name == "nt", "chmod cannot make a file unreadable on Windows")
     def test_file_that_cannot_be_read_on_disk(self):
