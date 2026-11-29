@@ -1,9 +1,12 @@
-"""The languages whose lines of code `loc` counts, and their line counters.
+"""The languages whose lines of code `loc` counts, their line counters and the skip markers that
+`tests` looks for.
 
-Built in is only Java, counted by muster.lang.java. Each [[language]] entry of the profile with a
-new name adds a language, counted by the generic counter; an entry named after a built-in language
-adds extensions to it and keeps its counter. The profile check (muster.config) refuses an entry
-that would make the languages ambiguous, so the entries here are already checked.
+Built in is only Java, counted by muster.lang.java, with the skip patterns of a disabled JUnit test.
+Each [[language]] entry of the profile with a new name adds a language, counted by the generic
+counter, with only its own skip patterns; an entry named after a built-in language adds extensions
+and skip patterns after the built-in ones and keeps its counter: no entry removes a built-in pattern.
+The profile check (muster.config) refuses an entry that would make the languages ambiguous, so the
+entries here are already checked.
 
 A file has the language of the longest extension that ends its name, compared case-sensitively; a
 name with no such extension, or one that is nothing but the longest of them (a dot-file such as
@@ -33,7 +36,8 @@ class Language:
     extensions: tuple[str, ...]
     line_comment: str | None = None
     block_comment: tuple[str, str] | None = None
-    skip_patterns: tuple[str, ...] = ()  # carried for the commands that skip tests; not used here
+    # Regular expressions of a line that skips a test, for `tests --base`; not used here.
+    skip_patterns: tuple[str, ...] = ()
     counter: Callable[[str], int] | None = None  # takes the whole text; None is the generic counter
 
     def count(self, text: str) -> int:
@@ -44,7 +48,9 @@ class Language:
 
 
 BUILT_IN: dict[str, Language] = {
-    JAVA: Language(JAVA, (".java",), JAVA_LINE_COMMENT, JAVA_BLOCK_COMMENT, counter=java_loc),
+    JAVA: Language(
+        JAVA, (".java",), JAVA_LINE_COMMENT, JAVA_BLOCK_COMMENT, (r"@Disabled\b", r"@Ignore\b"), java_loc
+    ),
 }
 
 
@@ -103,8 +109,9 @@ def generic_loc(lines: list[str], line_comment: str | None, block_comment: tuple
 
 def languages(entries: Iterable[dict[str, Any]]) -> list[Language]:
     """The languages of a profile: the built-in ones, then each new language of the [[language]]
-    entries in their order. An entry named after a built-in language adds its extensions to it (one
-    listed again is kept once) and its skip_patterns."""
+    entries in their order. An entry named after a built-in language adds its extensions and its
+    skip_patterns after those of the built-in language (one listed again is kept once); a new
+    language has only its own skip_patterns."""
     found = dict(BUILT_IN)
     for entry in entries:
         name = entry["name"]
@@ -112,7 +119,10 @@ def languages(entries: Iterable[dict[str, Any]]) -> list[Language]:
         built_in = BUILT_IN.get(name)
         if built_in is not None:
             extra = tuple(ext for ext in dict.fromkeys(entry.get("extensions", ())) if ext not in built_in.extensions)
-            found[name] = replace(built_in, extensions=built_in.extensions + extra, skip_patterns=skip)
+            patterns = tuple(item for item in dict.fromkeys(skip) if item not in built_in.skip_patterns)
+            found[name] = replace(
+                built_in, extensions=built_in.extensions + extra, skip_patterns=built_in.skip_patterns + patterns
+            )
             continue
         block = entry.get("block_comment")
         found[name] = Language(

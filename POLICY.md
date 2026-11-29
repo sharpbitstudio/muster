@@ -52,6 +52,8 @@ Tests are removed one method at a time, never by file or by count, and only when
 - `coverage-diff`: per-file coverage of two full runs, before and after. A critical file does not lose a covered line, or more than 1 covered branch in total (the losses of its lines summed), without an explanation in review;
 - `mutation-diff`: mutation results before and after, when the change touches unit tests of allowlisted files.
 
+A drop in the number of executed tests, a rise in skipped tests and a skip marker added to a test file, such as a disabled-test annotation, are flagged as weakening; the decision is made in review.
+
 Refactoring shared fixtures does not change what a test checks: test bodies, assertions and inputs stay the same.
 
 ## 9. A bug fix carries a test that fails before the fix

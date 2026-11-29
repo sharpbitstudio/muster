@@ -1149,5 +1149,118 @@ class BaseTest(CliCase):
         self.assertIsNone(envelope("coverage", exit_code=0)["base"])
 
 
+class BaselineSpellingTest(CliCase):
+    """The tests command: no output may be its --baseline file or another output, however the two
+    are spelled; each spelling is refused with exit 2 before anything is removed or written."""
+
+    PROFILE = b'schema = 1\n\n[tests]\nresults = "build/test-results/TEST-*.xml"\n\n[output]\ndir = "build/muster"\n'
+    BASELINE = b'{"schema_version": 1}\n'
+    DEFAULT = "build/muster/tests.md"
+    ROWS = (
+        "a .. segment",
+        "relative against absolute",
+        "a symbolic link to the file",
+        "a junction to the folder",
+        "the extended-length prefix",
+        "the device prefix",
+        "a UNC path through the admin share",
+        "another case",
+    )
+
+    def setUp(self):
+        super().setUp()
+        self.config.write_bytes(self.PROFILE)
+        self.base = self.work / "data" / "base.json"
+        self.base.parent.mkdir()
+        self.base.write_bytes(self.BASELINE)
+        self.default = self.repo / self.DEFAULT
+        self.default.parent.mkdir(parents=True)
+        self.links = self.root / "links"
+        self.links.mkdir()
+
+    def spelling(self, row: str, target: Path) -> str:
+        """Another name of `target` than its absolute path; the test is skipped where the system has
+        no such name. Links are made under self.links."""
+        if row == "a .. segment":
+            (target.parent / "sub").mkdir(exist_ok=True)
+            return str(target.parent / "sub" / ".." / target.name)
+        if row == "relative against absolute":
+            return os.path.relpath(target)
+        if row == "a symbolic link to the file":
+            link = self.links / f"alias-{target.name}"
+            try:
+                os.symlink(target, link)
+            except (OSError, NotImplementedError):
+                self.skipTest("cannot create a symbolic link here")
+            return str(link)
+        if os.name != "nt":
+            self.skipTest("a Windows spelling")
+        backslash = chr(92)  # the prefixes are built at run time, as a literal one is a local path to hygiene
+        if row == "a junction to the folder":
+            junction = self.links / f"junction-{target.stem}"
+            __import__("_winapi").CreateJunction(str(target.parent), str(junction))
+            return str(junction / target.name)
+        if row == "the extended-length prefix":
+            return backslash * 2 + "?" + backslash + str(target)
+        if row == "the device prefix":
+            return backslash * 2 + "." + backslash + str(target)
+        if row == "a UNC path through the admin share":
+            drive, rest = os.path.splitdrive(str(target))
+            unc = backslash * 2 + "localhost" + backslash + drive[0] + "$" + rest
+            if not os.path.isdir(os.path.dirname(unc)):
+                self.skipTest("the admin share is not reachable")
+            return unc
+        if row == "another case":
+            return str(target).swapcase()
+        raise AssertionError(row)
+
+    def assert_refused(self, argv: list[str], message: str) -> None:
+        code, _, err = self.run_main("--repo", str(self.repo), *argv)
+        self.assertEqual(code, 2, err)
+        self.assertIn(f"error: {message}\n", err)
+        self.assertEqual(self.base.read_bytes(), self.BASELINE)
+        self.assertFalse(self.default.exists())
+        self.assertEqual(os.listdir(self.work), ["data"])
+
+    def test_json_out_against_the_baseline(self):
+        for row in self.ROWS:
+            with self.subTest(row=row):
+                json_out = self.spelling(row, self.base)
+                argv = ["tests", "--baseline", str(self.base), "--json-out", json_out]
+                self.assert_refused(argv, f"--json-out {json_out} is --baseline {self.base}")
+
+    def test_json_out_against_the_default_summary(self):
+        for row in self.ROWS:
+            with self.subTest(row=row):
+                json_out = self.spelling(row, self.default)
+                argv = ["tests", "--baseline", str(self.base), "--json-out", json_out]
+                self.assert_refused(argv, f"the summary {self.DEFAULT} is the same file as --json-out {json_out}")
+
+    def test_summaries_against_the_baseline(self):
+        relative = os.path.relpath(self.base)
+        argv = ["tests", "--baseline", str(self.base), "--summary-file", relative]
+        self.assert_refused(argv, f"--summary-file {relative} is --baseline {self.base}")
+        os.environ["GITHUB_STEP_SUMMARY"] = relative
+        self.assert_refused(["tests", "--baseline", str(self.base), "--github"],
+                            f"$GITHUB_STEP_SUMMARY {relative} is --baseline {self.base}")  # fmt: skip
+        del os.environ["GITHUB_STEP_SUMMARY"]
+        self.default.write_bytes(self.BASELINE)
+        given = os.path.relpath(self.default)
+        code, _, err = self.run_main("--repo", str(self.repo), "tests", "--baseline", given)
+        self.assertEqual(code, 2, err)
+        self.assertIn(f"error: the summary {self.DEFAULT} is --baseline {given}\n", err)
+        self.assertEqual(self.default.read_bytes(), self.BASELINE)
+
+    def test_baseline_after_an_argument_error(self):
+        for given in (["--baseline", "data/base.json"], ["--baseline=data/base.json"]):
+            with self.subTest(given=given):
+                argv = ["tests", "--bogus", *given, "--json-out", "data/base.json"]
+                self.assert_refused(argv, "--json-out data/base.json is --baseline data/base.json")
+        count = self.work / "123"
+        count.write_bytes(self.BASELINE)  # a count names no file: the envelope goes there
+        code, _, _ = self.run_main("--repo", str(self.repo), "tests", "--bogus", "--baseline=123", "--json-out", "123")
+        self.assertEqual((code, self.read_json(count)["exit_code"]), (2, 2))
+
+
 if __name__ == "__main__":
     unittest.main()

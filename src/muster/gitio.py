@@ -82,16 +82,17 @@ DIFF_ARGS = (
 HUNK_RE = re.compile(r"^@@ -(\d+)(?:,(\d+))? \+(\d+)(?:,(\d+))? @@")
 
 
-def parse_diff(text: str, prefix: str) -> dict[str, set[int]]:
-    """{path relative to `prefix`: new-side numbers of ADDED lines} from a unified diff.
+def added_lines(text: str, prefix: str) -> dict[str, list[tuple[int, str]]]:
+    """{path relative to `prefix`: [(new-side number, text after the `+`)] of the ADDED lines, in
+    diff order} from a unified diff.
 
     Only `+` lines count: context lines inside a hunk (git merges nearby hunks under a user
     `diff.interHunkContext`, even with -U0) are unchanged. Inside a hunk the old/new line counts of
     its header decide where it ends, so an added `++ x` (patch line `+++ x`) or a removed `-- x`
     is a hunk line, not a file header; a `diff --git ` line still starts the next file. Records
-    come from `records()`, never from str.splitlines().
+    come from `records()`, never from str.splitlines(), so one trailing CR of a line is gone.
     """
-    changed: dict[str, set[int]] = {}
+    changed: dict[str, list[tuple[int, str]]] = {}
     current = None
     old_left = new_left = 0
     new_nr = 0
@@ -102,7 +103,7 @@ def parse_diff(text: str, prefix: str) -> dict[str, set[int]]:
             tag = line[:1]
             if tag == "+":
                 if current is not None:
-                    changed.setdefault(current, set()).add(new_nr)
+                    changed.setdefault(current, []).append((new_nr, line[1:]))
                 new_nr += 1
                 new_left -= 1
             elif tag == "-":
@@ -126,6 +127,12 @@ def parse_diff(text: str, prefix: str) -> dict[str, set[int]]:
                 new_nr = int(match.group(3))
                 new_left = 1 if match.group(4) is None else int(match.group(4))
     return changed
+
+
+def parse_diff(text: str, prefix: str) -> dict[str, set[int]]:
+    """{path relative to `prefix`: new-side numbers of ADDED lines} from a unified diff, by the
+    rules of added_lines()."""
+    return {path: {number for number, _ in lines} for path, lines in added_lines(text, prefix).items()}
 
 
 def untracked_files(repo: Path, pathspec: str) -> list[str]:
@@ -165,7 +172,11 @@ def _literal_git(repo: Path, *args: str) -> str:
 def diff_since(repo: Path, commit: str, folders: list[str]) -> str:
     """The diff from `commit` to the work tree under `folders`, run in `repo`. `repo` may be a
     subfolder of the work tree: `--relative` makes the paths start at `repo`, as the folders do.
-    Every folder is a literal pathspec, so glob characters in its name match only themselves."""
+    Every folder is a literal pathspec, so glob characters in its name match only themselves.
+    Without folders it is empty, and git does not run: with no pathspec it would take the whole
+    repository."""
+    if not folders:
+        return ""
     try:
         return _literal_git(repo, *DIFF_ARGS, "--relative", commit, "--", *folders)
     except OSError as exc:
@@ -174,7 +185,9 @@ def diff_since(repo: Path, commit: str, folders: list[str]) -> str:
 
 def untracked_under(repo: Path, folders: list[str]) -> list[str]:
     """The untracked files under `folders` that no ignore rule covers, relative to `repo`, sorted.
-    Every folder is a literal pathspec."""
+    Every folder is a literal pathspec. Without folders there are none, and git does not run."""
+    if not folders:
+        return []
     try:
         out = _literal_git(
             repo, "-c", "core.quotePath=false", "ls-files", "--others", "--exclude-standard", "-z", "--", *folders
@@ -195,7 +208,10 @@ def numstat_since(repo: Path, commit: str, folders: list[str]) -> list[tuple[int
     in git's order, run in `repo` with paths relative to it (`--relative`). A count is None where
     git shows `-`, for a file it takes as binary (binary_counts_since() counts its lines). A rename
     is a deletion and an addition (`--no-renames`). Every folder is a literal pathspec. A record
-    that is not `added<TAB>deleted<TAB>path` raises ReportError."""
+    that is not `added<TAB>deleted<TAB>path` raises ReportError. Without folders there are none,
+    and git does not run."""
+    if not folders:
+        return []
     try:
         out = _literal_git(
             repo, "-c", "core.quotePath=false", "diff", "--numstat", "-z", "--no-renames", "--no-ext-diff",

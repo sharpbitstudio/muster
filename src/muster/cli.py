@@ -15,13 +15,13 @@ fails its check, or one that no command reads (after a failed parse of argv, whe
 config file of the repository is refused too, and for `version`), still names every file and folder
 it can, as far as it parses; there it is read only when it is a regular file, and a path that
 cannot be resolved (a busy named pipe on Windows, say) is no clash. After a failed parse, the files
-that --before, --after and --diff-file name as read from argv, and the JUnit files under the folders
-of --junit-before and --junit-after, are refused too, as far as they can be found. These
-best-effort checks do not refuse what only a command would find, the JUnit files of tests.results
-(a glob); and the fallback in src/__main__.py, for an older Python or a broken install, writes
---json-out without any check. Once that holds, the outputs that must not outlive a failed run are
-removed before the command does anything else, and those removed when the run fails go on any exit
-2 or 3.
+that --before, --after, --diff-file and --baseline (a value that is not a count) name as read from
+argv, and the JUnit files under the folders of --junit-before and --junit-after, are refused too, as
+far as they can be found. These best-effort checks do not refuse what only a command would find,
+the JUnit files of tests.results (a glob); and the fallback in src/__main__.py, for an older Python
+or a broken install, writes --json-out without any check. Once that holds, the outputs that must not
+outlive a failed run are removed before the command does anything else, and those removed when the
+run fails go on any exit 2 or 3.
 """
 
 from __future__ import annotations
@@ -35,7 +35,7 @@ from collections.abc import Callable
 from dataclasses import dataclass, field
 from pathlib import Path
 
-from muster import __version__, coverage, diffs, duration, loc, mutation, policy
+from muster import __version__, coverage, diffs, duration, loc, mutation, policy, tests
 from muster.config import (
     DEFAULT_CONFIG,
     SECTIONS,
@@ -117,6 +117,14 @@ ANALYSES: dict[str, Analysis] = {
     ),
     "duration": Analysis(duration.run, duration.HELP, inputs=named_files, protected=policy.protected),
     "loc": Analysis(loc.run, loc.HELP, loc.arguments, named_files, protected=policy.protected),
+    "tests": Analysis(
+        tests.run,
+        tests.HELP,
+        tests.arguments,
+        named_files,
+        protected=policy.protected,
+        option_inputs=tests.option_inputs,
+    ),
     "mutation": Analysis(mutation.run, mutation.HELP, inputs=named_files, protected=policy.protected),
     "coverage-diff": Analysis(
         diffs.coverage_diff,
@@ -198,7 +206,7 @@ _NEGATIVE_NUMBER = re.compile(r"-\d+$|-\d*\.\d+$")
 OPTIONS = frozenset(
     "-h --help --repo --config --format --json-out --strict --strict-only --fail-on-error --summary-file"
     " --github --snapshot --zones-out --base --diff-file --no-freshness --today --before --after --junit-before"
-    " --junit-after".split()
+    " --junit-after --baseline".split()
 )
 # The options before the command word; each takes a value.
 GLOBAL_OPTIONS = ("--repo", "--config")
@@ -514,15 +522,15 @@ def _refuse_profile_clashes(
 
 
 def _scanned_inputs(words: list[str]) -> tuple[Inputs, dict[str, str]]:
-    """The input files of the options as read from argv: those that each --before, --after and
-    --diff-file names, every one of them and not only the last that argparse takes, and, as an
-    _index(), the JUnit files under the folder of each --junit-before and --junit-after, as far as
-    they can be found (when a folder of theirs cannot be resolved, they join the first list). It
-    never raises."""
+    """The input files of the options as read from argv: those that each --before, --after,
+    --diff-file and --baseline names, every one of them and not only the last that argparse takes
+    (a --baseline of only ASCII digits is a count, which names no file), and, as an _index(), the
+    JUnit files under the folder of each --junit-before and --junit-after, as far as they can be
+    found (when a folder of theirs cannot be resolved, they join the first list). It never raises."""
     inputs: Inputs = []
-    for option in ("--before", "--after", "--diff-file"):
+    for option in ("--before", "--after", "--diff-file", "--baseline"):
         for value in _scan_values(words, option):
-            if value and "\0" not in value:
+            if value and "\0" not in value and not (option == "--baseline" and tests.is_count(value)):
                 inputs.append((f"{option} {value}", Path(value)))
     walked: Inputs = []
     for option in ("--junit-before", "--junit-after"):
@@ -540,7 +548,9 @@ def _arm_scanned(inv: Invocation) -> None:
     read from argv are refused when they are the config file named before the command or the default
     one of the repository, a file that profile names or a file under one of its source or test
     folders, as far as it parses (the --repo and --config read from argv may be anything), or an
-    input file of the options as read from argv; else the envelope and the line go there."""
+    input file of the options as read from argv (_scanned_inputs(): --before, --after, --diff-file,
+    a --baseline that is no count, and the JUnit files of --junit-before and --junit-after); else
+    the envelope and the line go there."""
     words = _options(inv.argv)
     json_out = _scan_option(words, "--json-out")
     json_out = json_out if json_out not in ("", "-") else None

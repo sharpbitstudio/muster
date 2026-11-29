@@ -1080,6 +1080,44 @@ class JunitErrorsTest(AdapterCase):
         self.assertEqual(errors, ["results/TEST-folder.xml: not a file"])
 
 
+class JunitCountsTest(AdapterCase):
+    NESTED = (
+        '<testsuites><testsuite name="org.example.app.EngineTest" hostname="localhost">'
+        '<testcase name="runs"/>'
+        '<testcase name="skips"><skipped/></testcase>'
+        '<testcase name="fails"><failure message="no"/></testcase>'
+        '<testcase name="breaks"><error message="boom"/></testcase>'
+        '<testcase name="skipped and failed"><skipped/><failure/></testcase>'
+        '<testcase name="deeper"><system-out><failure/></system-out></testcase>'
+        '<testsuite name="org.example.app.EngineTest$Inner"><testcase classname="Inner"/></testsuite>'
+        "</testsuite></testsuites>"
+    )
+
+    def test_totals_at_any_depth(self):
+        self.write("results/TEST-nested.xml", self.NESTED)
+        self.write("results/TEST-plain.xml", suite_xml("org.example.app.TokenTest", None))
+        files = ["results/TEST-nested.xml", "results/TEST-plain.xml"]
+        errors: list[str] = []
+        # a skipped case with a failure is skipped only; a failure below a child is no failure of the case
+        self.assertEqual(junit.counts(self.root, files, errors), junit.Counts(tests=8, skipped=2, failed=2, suites=3))
+        self.assertEqual(errors, [])
+
+    def test_bad_file_is_an_error_and_the_others_are_read(self):
+        self.write("results/TEST-good.xml", suite_xml("org.example.app.TokenTest", None))
+        self.write("results/TEST-report.xml", '<report name="app"/>')
+        self.write("results/TEST-broken.xml", "<testsuite")
+        (self.root / "results" / "TEST-folder.xml").mkdir()
+        files = [f"results/TEST-{name}.xml" for name in ("broken", "folder", "good", "report")]
+        errors: list[str] = []
+        self.assertEqual(junit.counts(self.root, files, errors), junit.Counts(1, 0, 0, 1))
+        self.assertEqual([error.split(":")[0] for error in errors], [files[0], files[1], files[3]])
+        not_junit = f"{files[3]}: not a JUnit report, the root element is <report>"
+        self.assertEqual(errors[1:], [f"{files[1]}: not a file", not_junit])
+
+    def test_no_files(self):
+        self.assertEqual(junit.counts(self.root, [], []), junit.Counts(0, 0, 0, 0))
+
+
 class JunitFolderTest(AdapterCase):
     """The JUnit files under a folder named on the command line, and their test case identities."""
 
