@@ -26,7 +26,7 @@ from muster.adapters import exists, jacoco, junit, timing
 from muster.adapters.timing import TimingRecord
 from muster.config import Config, require
 from muster.paths import resolve_glob
-from muster.report import Report, ReportError, md_path, one_line
+from muster.report import Report, ReportError, code_span, md_path, one_line
 
 HELP = "test task duration against the budget"
 SPAN_NOTE = "; JUnit span, a lower bound: a file left over from an earlier run widens it"
@@ -103,7 +103,7 @@ def _errored(rep: Report, errors: list[str], data: dict) -> None:
     rep.evaluated = False
     rep.data = data
     rep.md = ["## Duration", "", "**ERROR**: the inputs could not be read, no verdict:", ""]
-    rep.md.extend(f"- {error}" for error in errors)
+    rep.md.extend(f"- {code_span(error)}" for error in errors)
     rep.verdict = f"duration: ERROR ({errors[0]})"
 
 

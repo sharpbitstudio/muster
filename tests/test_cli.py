@@ -834,6 +834,32 @@ class OutputCollisionTest(CliCase):
         self.assertEqual(code, 2)
         self.assertEqual(self.config.read_bytes(), b"")
 
+    def test_other_spellings_go_through_the_path_key(self):
+        # The profile named relative against absolute, and an output that is not there yet named
+        # relative against absolute and, on Windows, through the admin share, which only its folder
+        # tells apart.
+        cases = [("the config file", self.repo, ["version", "--json-out", "muster.toml"], "is the config file")]
+        absolute = str(self.work / "out.json")
+        clash = "is the same file as --json-out out.json"
+        cases.append(("relative against absolute", self.work, ["coverage", "--summary-file", absolute], clash))
+        if os.name == "nt":  # built at run time, as a literal UNC path is a local one
+            drive, rest = os.path.splitdrive(absolute)
+            unc = "\\" * 2 + "localhost" + "\\" + drive[0] + "$" + rest
+            cases.append(("the admin share", self.work, ["coverage", "--summary-file", unc], clash))
+        for row, folder, argv, refusal in cases:
+            with self.subTest(row=row), contextlib.chdir(folder):
+                if row == "the admin share" and not os.path.isdir(os.path.dirname(argv[-1])):
+                    self.skipTest("the admin share is not reachable")
+                if argv[0] == "coverage":
+                    argv = [*argv, "--json-out", "out.json"]
+                with mock.patch.object(cli, "same_file", wraps=cli.same_file) as same:
+                    code, _, err = self.run_main("--repo", str(self.repo), *argv)
+                self.assertEqual(code, 2, err)
+                self.assertIn(refusal, err)
+                same.assert_called()
+                self.assertEqual(self.config.read_bytes(), b"")
+                self.assertEqual(os.listdir(self.work), [])
+
     def test_json_out_that_fails_at_the_end(self):
         with mock.patch.object(cli, "write_json", side_effect=PermissionError(13, "Permission denied")):
             code, out, err = self.run_main("version", "--json-out", "out.json")

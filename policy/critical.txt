@@ -5,5 +5,5 @@
 muster/{zones,globs,paths,policy,gitio}.py
 
 # Zone 2: the contract with the callers: entry point, exit codes, the profile schema and the JSON envelope.
-muster/{cli,config,report}.py
+muster/{cli,config,report,flags}.py
 __main__.py

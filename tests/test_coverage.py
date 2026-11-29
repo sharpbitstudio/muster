@@ -33,7 +33,7 @@ from muster.config import (
     Config,
     listed_folders,
 )
-from muster.report import ReportError
+from muster.report import Report, ReportError, code_span
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
 IDENTITY = (
@@ -331,6 +331,29 @@ class DefaultsTest(unittest.TestCase):
         self.assertNotIn("above", point)
         preamble = text.split("\n## ", 1)[0]
         self.assertIn("where the profile does not, the default applies where the point names one.", preamble)
+
+
+class ErrorTextTest(unittest.TestCase):
+    """An error or a reason shows as one code span in the Markdown; the verdict, the annotation and
+    the data keep the text as it is."""
+
+    TEXT = "build/report.xml: bad `tag`\nat line 2"
+
+    def test_error_item(self):
+        rep = Report("coverage")
+        coverage._errored(rep, [self.TEXT], {})
+        self.assertEqual(rep.md[-1], "- `build/report.xml: bad 'tag' at line 2`")
+        self.assertEqual(rep.verdict, f"coverage: ERROR ({self.TEXT})")
+        self.assertEqual(rep.errors, [self.TEXT])
+
+    def test_reason_item(self):
+        rep = Report("coverage")
+        coverage._not_evaluated(rep, [self.TEXT], {}, "")
+        self.assertEqual(rep.md[-1], "- `build/report.xml: bad 'tag' at line 2`")
+        self.assertEqual(rep.verdict, f"coverage: NOT EVALUATED ({self.TEXT})")
+        self.assertEqual(rep.data["reasons"], [self.TEXT])
+        message = "coverage not evaluated: build/report.xml: bad `tag`%0Aat line 2"
+        self.assertEqual(rep.annotations, [f"::warning title=Coverage::{message}"])
 
 
 class ArgumentTest(CoverageCase):
@@ -1041,7 +1064,7 @@ class GitFailureTest(CoverageCase):
         self.assertEqual(run.code, 0)
         self.assertIn("Global floor", run.summary)
         self.assertIn("| Z1 | 1 |", run.summary)
-        self.assertIn("**Critical delta:** delta not evaluated: git diff failed: boom", run.summary)
+        self.assertIn("**Critical delta:** delta not evaluated: `git diff failed: boom`", run.summary)
         self.assertEqual(run.data["delta"], {"evaluated": False})
         message = "delta not evaluated: git diff failed: boom"
         self.assertEqual(run.annotations, [f"::warning title=Critical delta coverage::{message}"])
@@ -1050,6 +1073,18 @@ class GitFailureTest(CoverageCase):
         self.assertNotIn("PASS", run.verdict)
         self.assertEqual(run.section["verdict"], "not-evaluated")
         self.assertEqual(run.env["base"], {"ref": "main", "commit": self.git("merge-base", "main", "HEAD")})
+
+    def test_git_error_is_one_code_span(self):
+        self.edit(ENGINE, {3: "    int changed;"})
+        self.measure()
+        failure = ReportError("git diff failed: a `quoted`\nsecond line")
+        with mock.patch("muster.coverage.diff_since", side_effect=failure):
+            run = self.coverage("--base", "main")
+        line = "**Critical delta:** delta not evaluated: `git diff failed: a 'quoted' second line`\n"
+        self.assertIn(line, run.summary)
+        message = "delta not evaluated: git diff failed: a `quoted`%0Asecond line"
+        self.assertEqual(run.annotations, [f"::warning title=Critical delta coverage::{message}"])
+        self.assertIn("delta not evaluated (git error)", run.verdict)
 
     def test_git_error_under_strict(self):
         run = self.failed_run("--strict")
@@ -1175,7 +1210,7 @@ class InputErrorTest(CoverageCase):
         self.assertEqual([error.split(":")[0] for error in errors], [REPORT, SNAPSHOT])
         self.assertIn("**ERROR**: the inputs could not be read, no verdict:", run.summary)
         for error in errors:
-            self.assertIn(f"- {error}", run.summary)
+            self.assertIn(f"- {code_span(error)}\n", run.summary)
         self.assertEqual(len(run.annotations), 2)
 
     def test_report_or_snapshot_that_is_a_folder(self):

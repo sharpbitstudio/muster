@@ -1,9 +1,11 @@
-"""Tests of muster.paths: the walked sets, the exact-case existence check and the source roots.
+"""Tests of muster.paths: the walked sets, the exact-case existence check, the source roots and the
+key of a path.
 
 Every tree is built in a temporary folder.
 """
 
 import argparse
+import contextlib
 import os
 import stat
 import sys
@@ -22,12 +24,19 @@ from muster.paths import (
     is_link,
     loc_set,
     normalize,
+    path_key,
     present_exact,
     resolve_glob,
     root_of,
+    same_file,
     source_sets,
     walk,
 )
+
+BACKSLASH = chr(92)
+# Windows prefixes, built at run time, as a literal one is a local path to hygiene.
+EXTENDED = BACKSLASH * 2 + "?" + BACKSLASH
+DEVICE = BACKSLASH * 2 + "." + BACKSLASH
 
 
 class TreeCase(unittest.TestCase):
@@ -443,6 +452,126 @@ class ExistsExactTest(TreeCase):
         self.assertTrue(present_exact(self.root, "src/test/java"))
         self.assertFalse(present_exact(self.root, "src/test/Java"))
         self.assertFalse(present_exact(self.root, "src/test/java/Gone.java"))
+
+
+class PathKeyTest(TreeCase):
+    @unittest.skipIf(os.name == "nt", "POSIX paths")
+    def test_posix_path_stays_as_it_is(self):
+        plain = str(self.root / "Data" / "base.json")
+        self.assertEqual(path_key(plain), plain)
+        self.assertEqual(path_key(EXTENDED + plain), EXTENDED + plain)
+
+    @unittest.skipUnless(os.name == "nt", "the extended-length prefix is a Windows path")
+    def test_windows_key_ignores_case_and_the_extended_length_prefix(self):
+        plain = str(self.root / "Data" / "base.json")
+        unc = BACKSLASH * 2 + "server" + BACKSLASH + "share" + BACKSLASH + "Base.json"
+        volume = EXTENDED + "Volume{0}" + BACKSLASH + "base.json"
+        self.assertEqual(path_key(plain), os.path.normcase(plain))
+        self.assertEqual(path_key(EXTENDED + plain), os.path.normcase(plain))
+        self.assertEqual(path_key(EXTENDED + "UNC" + unc[1:]), os.path.normcase(unc))
+        self.assertEqual(path_key(volume), os.path.normcase(volume))
+
+
+class SameFileTest(TreeCase):
+    """Each spelling of data/base.json is that file, with the file there and with only its folder
+    there."""
+
+    def setUp(self):
+        super().setUp()
+        self.folder = self.root / "data"
+        (self.folder / "sub").mkdir(parents=True)
+        self.target = self.folder / "base.json"
+        self.enterContext(contextlib.chdir(self.root))
+
+    def spelling(self, row: str) -> Path:
+        """Another name of self.target; the test is skipped where the system has no such name."""
+        windows = os.name == "nt"
+        if row == "a .. segment":
+            return self.folder / "sub" / ".." / "base.json"
+        if row == "relative against absolute":
+            return Path("data") / "base.json"
+        if row == "a symbolic link to the file":
+            link = self.root / "other" / "alias.json"
+            if not link.parent.is_dir():
+                link.parent.mkdir()
+                try:
+                    os.symlink(self.target, link)
+                except (OSError, NotImplementedError):
+                    self.skipTest("cannot create a symbolic link here")
+            if not os.path.islink(link):
+                self.skipTest("cannot create a symbolic link here")
+            return link
+        if not windows:
+            self.skipTest("a Windows spelling")
+        if row == "a junction to the folder":
+            junction = self.root / "junction"
+            if not junction.exists():
+                self.junction("data", "junction")
+            return junction / "base.json"
+        if row == "the extended-length prefix":
+            return Path(EXTENDED + str(self.target))
+        if row == "the device prefix":
+            return Path(DEVICE + str(self.target))
+        if row == "a UNC path through the admin share":
+            drive, rest = os.path.splitdrive(str(self.target))
+            unc = BACKSLASH * 2 + "localhost" + BACKSLASH + drive[0] + "$" + rest
+            if not os.path.isdir(os.path.dirname(unc)):
+                self.skipTest("the admin share is not reachable")
+            return Path(unc)
+        if row == "another case":
+            return Path(str(self.target).swapcase())
+        raise AssertionError(row)
+
+    ROWS = (
+        "a .. segment",
+        "relative against absolute",
+        "a symbolic link to the file",
+        "a junction to the folder",
+        "the extended-length prefix",
+        "the device prefix",
+        "a UNC path through the admin share",
+        "another case",
+    )
+
+    def test_every_spelling_is_the_same_file(self):
+        for state in ("there", "absent"):
+            if state == "there":
+                self.target.write_bytes(b"{}\n")
+            else:
+                self.target.unlink()
+            for row in self.ROWS:
+                with self.subTest(row=row, target=state):
+                    other = self.spelling(row)
+                    self.assertTrue(same_file(other, self.target))
+                    self.assertTrue(same_file(self.target, other))
+
+    def test_two_files_of_one_folder_are_not_the_same(self):
+        for state in ("there", "absent"):
+            with self.subTest(target=state):
+                files = (self.target, self.folder / "other.json")
+                if state == "there":
+                    for file in files:
+                        file.write_bytes(b"{}\n")
+                else:
+                    for file in files:
+                        file.unlink()
+                self.assertFalse(same_file(*files))
+                self.assertFalse(same_file(Path("data") / "base.json", Path("data") / "sub" / "base.json"))
+
+    def test_folder_that_is_not_there_leaves_the_key(self):
+        gone = self.root / "gone" / "base.json"
+        with mock.patch("os.path.samefile", wraps=os.path.samefile) as samefile:
+            self.assertTrue(same_file(gone, self.root / "gone" / "sub" / ".." / "base.json"))
+            self.assertTrue(same_file(Path("gone") / "base.json", gone))
+            self.assertFalse(same_file(gone, self.root / "other" / "base.json"))
+        samefile.assert_not_called()
+
+    def test_error_of_the_folder_check_leaves_the_key(self):
+        denied = PermissionError(13, "Permission denied")
+        with mock.patch("os.path.samefile", side_effect=denied) as samefile:
+            self.assertTrue(same_file(Path("data") / "base.json", self.target))
+            self.assertFalse(same_file(self.folder / "other.json", self.target))
+        samefile.assert_called()
 
 
 class HelperTest(unittest.TestCase):

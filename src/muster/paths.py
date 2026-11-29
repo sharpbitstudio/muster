@@ -14,6 +14,7 @@ from __future__ import annotations
 import argparse
 import os
 import posixpath
+import re
 import stat
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -36,6 +37,52 @@ def file_argument(text: str) -> str:
     if "\0" in text:
         raise argparse.ArgumentTypeError("the file name has a NUL")
     return text
+
+
+# The extended-length prefix of a Windows path: two backslashes, a question mark and a backslash.
+_EXTENDED = "\\" * 2 + "?\\"
+
+
+def path_key(resolved: str) -> str:
+    """A resolved path as every comparison of outputs, inputs and protected files keys it:
+    case-folded on Windows, and there without the extended-length prefix (_EXTENDED), which
+    os.path.realpath() keeps when it was given, so that a file named with and without it has one
+    key. The prefix with UNC becomes the two backslashes of a UNC path, and the prefix before a
+    drive letter and a colon goes; any other path stays as it is. Dropping the prefix only ever
+    makes two keys equal."""
+    key = os.path.normcase(resolved)
+    if os.name == "nt" and key.startswith(_EXTENDED):
+        rest = key[len(_EXTENDED) :]
+        if rest.startswith("unc\\"):
+            return "\\" * 2 + rest[4:]
+        if re.match(r"[a-z]:", rest):
+            return rest
+    return key
+
+
+def same_file(first: Path, second: Path) -> bool:
+    """Whether two paths name one file, as every comparison of outputs, inputs and protected files
+    decides it. When both files exist, the same file on disk; else the same folder on disk (both
+    folders exist) and the same name, ignoring case on Windows, so that a file not yet written is
+    known however its folder is named (a UNC path, say); or else the same resolved path, by its
+    path_key() (ignoring case and the extended-length prefix on Windows). A check on disk that
+    fails leaves the next one to decide; os.path.realpath() may still raise an OSError."""
+    try:
+        if first.exists() and second.exists():
+            return os.path.samefile(first, second)
+    except OSError:
+        pass
+    try:
+        if (
+            os.path.normcase(first.name) == os.path.normcase(second.name)
+            and first.parent.exists()
+            and second.parent.exists()
+            and os.path.samefile(first.parent, second.parent)
+        ):
+            return True
+    except OSError:
+        pass
+    return path_key(os.path.realpath(first)) == path_key(os.path.realpath(second))
 
 
 def _exact(root: Path, path: str, strict: bool = False) -> Path | None:

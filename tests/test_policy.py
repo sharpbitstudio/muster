@@ -656,6 +656,27 @@ class SnapshotTest(PolicyCase):
         self.assertEqual(outputs(args, cfg)[0][0][1], self.repo / "build" / "muster" / "snapshot.json")
 
 
+class WritesSnapshotTest(PolicyCase):
+    """--snapshot FILE writes the profile's snapshot when FILE is that file by paths.same_file()."""
+
+    def writes(self, option: str) -> bool:
+        return policy._writes_snapshot(argparse.Namespace(snapshot=option), load(self.repo))
+
+    def test_other_spelling_of_the_snapshot(self):
+        self.snapshot.parent.mkdir(parents=True, exist_ok=True)
+        spellings = {"a .. segment": str(self.repo / "build" / "other" / ".." / "muster" / "snapshot.json")}
+        if os.name == "nt":  # built at run time, as a literal prefix is a local path
+            spellings["the extended-length prefix"] = "\\" * 2 + "?" + "\\" + str(self.snapshot)
+        for state in ("absent", "there"):
+            if state == "there":
+                self.snapshot.write_bytes(b"{}\n")
+            for row, option in spellings.items():
+                with self.subTest(row=row, snapshot=state):
+                    self.assertTrue(self.writes(option))
+            with self.subTest(row="another file", snapshot=state):
+                self.assertFalse(self.writes(str(self.snapshot.parent / "other.json")))
+
+
 class SnapshotSourcesTest(PolicyCase):
     def test_snapshot_with_other_sources_and_equal_hashes_is_written_anew(self):
         self.assertEqual(self.policy("--snapshot")[0], 0)

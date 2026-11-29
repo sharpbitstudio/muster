@@ -11,7 +11,6 @@ from __future__ import annotations
 import argparse
 import hashlib
 import json
-import os
 import time
 from dataclasses import dataclass
 from datetime import date, datetime, timezone
@@ -21,7 +20,7 @@ from muster import __version__
 from muster.adapters import strict_json
 from muster.config import SHA256, Config, ConfigError, named_files, require
 from muster.gitio import records
-from muster.paths import SourceSets, exists_exact, resolve_glob, source_sets
+from muster.paths import SourceSets, exists_exact, resolve_glob, same_file, source_sets
 from muster.report import FatalError, Report, ReportError, json_text, md_path, write_json
 from muster.zones import Classification, Names, Targets, classify, target_files, target_violations, zone_sort_key
 
@@ -104,14 +103,14 @@ def outputs(args: argparse.Namespace, cfg: Config) -> tuple[list[tuple[str, Path
 
 def _writes_snapshot(args: argparse.Namespace, cfg: Config) -> bool:
     """Whether this run writes the snapshot of policy.snapshot: --snapshot without FILE, or a FILE
-    that resolves to the same path (ignoring case on Windows)."""
+    that is the same file by paths.same_file(), the comparison of every output."""
     option = getattr(args, "snapshot", None)
     if option is _FROM_CONFIG:
         return True
     if not isinstance(option, str) or not option:
         return False
     try:
-        return os.path.normcase(os.path.realpath(option)) == os.path.normcase(os.path.realpath(cfg.root / cfg.snapshot))
+        return same_file(Path(option), cfg.root / cfg.snapshot)
     except (OSError, ValueError):  # a name no path can hold, such as one with a NUL, is no file of the profile
         return False
 
