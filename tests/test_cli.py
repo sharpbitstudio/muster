@@ -354,6 +354,7 @@ class ArgumentScanTest(CliCase):
 
     def test_value_rule_follows_the_running_argparse(self):
         words = ("-1", "-1.5", "-.5", "-1e5", "-1_000", "-1-baseline.json", "-.5x", "-x", "-", "--json-out", "-1 x")
+        entry = runpy.run_path(str(REPO_ROOT / "src" / "__main__.py"), run_name="entry_point")
         for word in words:
             with self.subTest(word=word):
                 parser = argparse.ArgumentParser(exit_on_error=False)
@@ -363,6 +364,7 @@ class ArgumentScanTest(CliCase):
                 except argparse.ArgumentError:  # the word is an option: --json-out has no value
                     taken = False
                 self.assertEqual(cli._is_value(word), taken)
+                self.assertEqual(entry["_is_value"](word), taken)  # the fallback of src/__main__.py too
 
     def test_nothing_after_the_option_terminator_counts(self):
         code, out, _ = self.run_main("version", "--", "--json-out=ignored.json", "--format=json")
@@ -1178,6 +1180,7 @@ class BaselineSpellingTest(CliCase):
         "a UNC path through the admin share",
         "another case",
         "a trailing dot",
+        "a trailing space",
     )
 
     def setUp(self):
@@ -1227,6 +1230,8 @@ class BaselineSpellingTest(CliCase):
             return str(target).swapcase()
         if row == "a trailing dot":  # Win32 drops it from a name on open
             return str(target) + "."
+        if row == "a trailing space":  # dropped the same way
+            return str(target) + " "
         raise AssertionError(row)
 
     def assert_refused(self, argv: list[str], message: str) -> None:
@@ -1285,6 +1290,8 @@ class BaselineSpellingTest(CliCase):
         if sys.version_info >= (3, 14):  # argparse takes the word as the baseline: the envelope may not go there
             self.assertIn(f"error: --json-out {name} is --baseline {name}\n", err)
             self.assertEqual((self.work / name).read_bytes(), self.BASELINE)
+        else:  # argparse takes it as an option, so --baseline has no value: the envelope goes to that name
+            self.assertEqual(self.read_json(self.work / name)["exit_code"], 2)
 
 
 if __name__ == "__main__":

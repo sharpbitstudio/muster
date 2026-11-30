@@ -29,6 +29,8 @@ class Flag:
         subject = self.subject
         if not isinstance(subject, tuple) or not subject or not all(isinstance(part, str) for part in subject):
             raise TypeError(f"flag subject {subject!r} is not a non-empty tuple of str")  # a bug as well
+        if "".join(self.detail.splitlines()) != self.detail:  # a line boundary of str.splitlines(): a bug too
+            raise ValueError(f"flag detail {self.detail!r} is not one line")
 
 
 def encode(part: str) -> str:
