@@ -1165,6 +1165,7 @@ class BaselineSpellingTest(CliCase):
         "the device prefix",
         "a UNC path through the admin share",
         "another case",
+        "a trailing dot",
     )
 
     def setUp(self):
@@ -1212,6 +1213,8 @@ class BaselineSpellingTest(CliCase):
             return unc
         if row == "another case":
             return str(target).swapcase()
+        if row == "a trailing dot":  # Win32 drops it from a name on open
+            return str(target) + "."
         raise AssertionError(row)
 
     def assert_refused(self, argv: list[str], message: str) -> None:

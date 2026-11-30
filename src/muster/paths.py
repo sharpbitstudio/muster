@@ -60,13 +60,20 @@ def path_key(resolved: str) -> str:
     return key
 
 
+def _name_key(name: str) -> str:
+    """A file name as same_file() compares it: on Windows without its trailing dots and spaces,
+    which Win32 drops on open, and case-folded; elsewhere as it is."""
+    return os.path.normcase(name.rstrip(". ")) if os.name == "nt" else name
+
+
 def same_file(first: Path, second: Path) -> bool:
     """Whether two paths name one file, as every comparison of outputs, inputs and protected files
     decides it. When both files exist, the same file on disk; else the same folder on disk (both
-    folders exist) and the same name, ignoring case on Windows, so that a file not yet written is
-    known however its folder is named (a UNC path, say); or else the same resolved path, by its
-    path_key() (ignoring case and the extended-length prefix on Windows). A check on disk that
-    fails leaves the next one to decide; os.path.realpath() may still raise an OSError."""
+    folders exist) and the same name, ignoring case and trailing dots and spaces on Windows (Win32
+    drops them from a name on open), so that a file not yet written is known however its folder is
+    named (a UNC path, say); or else the same resolved path, by its path_key() (ignoring case and
+    the extended-length prefix on Windows). A check on disk that fails leaves the next one to
+    decide; os.path.realpath() may still raise an OSError."""
     try:
         if first.exists() and second.exists():
             return os.path.samefile(first, second)
@@ -74,7 +81,7 @@ def same_file(first: Path, second: Path) -> bool:
         pass
     try:
         if (
-            os.path.normcase(first.name) == os.path.normcase(second.name)
+            _name_key(first.name) == _name_key(second.name)
             and first.parent.exists()
             and second.parent.exists()
             and os.path.samefile(first.parent, second.parent)

@@ -563,6 +563,19 @@ class BudgetTest(LocCase):
                 self.assertEqual(outcome.data["budget"], self.budget(60, 0, True, []))
                 self.assertEqual(outcome.verdict, "loc: main 10, test 42, test-support 20, test/main 4.20")
 
+    def test_integer_ratio_is_shown_and_kept_as_an_integer(self):
+        self.write("muster.toml", PROFILE + "budget_ratio = 2\nbudget_grace_lines = 0\n")
+        self.add_lines(10, 30, 0)
+        base = self.git("merge-base", "main", "HEAD")
+        outcome = self.loc("--base", "main")
+        amounts = "30 test lines for 10 main lines, over the budget of 2x and 0 lines"
+        warning = f"::warning title=Test budget::{amounts}; justify it with a Test-Budget: trailer"
+        self.assertEqual((outcome.code, outcome.annotations), (0, [warning]))
+        end = f"over budget, without a Test-Budget: trailer in `{base[:10]}`..HEAD."
+        self.assertIn(self.budget_line(30, 10, end, "2", 0), outcome.summary)
+        self.assertEqual(outcome.data["budget"], self.budget(30, 10, True, [], 2, 0))
+        self.assertIs(type(outcome.data["budget"]["ratio"]), int)
+
     def test_trailer_not_read_keeps_the_change_over_budget(self):
         self.add_lines(0, 60, 0)
         base = self.git("merge-base", "main", "HEAD")

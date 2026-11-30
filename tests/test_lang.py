@@ -19,6 +19,9 @@ from muster.lang.java import is_test_declaration, java_loc, parse_killing_test, 
 C_LIKE = ("//", ("/*", "*/"))
 PACKAGE = "org.example.app.billing.internal.ledger"
 POSTING_TEST = PACKAGE + ".PostingTest"
+# The built-in Java skip patterns: the simple or a qualified annotation name.
+DISABLED = r"@(?:[\w$]+\.)*Disabled\b"
+IGNORE = r"@(?:[\w$]+\.)*Ignore\b"
 
 
 def c_like(*lines: str) -> int:
@@ -400,26 +403,31 @@ class LanguagesTest(unittest.TestCase):
         self.assertEqual((markup.line_comment, markup.block_comment), (None, ("<!--", "-->")))
 
     def test_java_entry_adds_extensions_and_keeps_its_counter(self):
-        patterns = ["@Ignore\\b", "@Skipped", "@Disabled", "@Skipped"]
+        patterns = [IGNORE, "@Skipped", "@Disabled", "@Skipped"]
         entry = {"name": "java", "extensions": [".java", ".jav", ".jav"], "skip_patterns": patterns}
         (java,) = languages([entry])
         self.assertEqual(java.extensions, (".java", ".jav"))
         # after the built-in patterns; one listed again is kept once
-        self.assertEqual(java.skip_patterns, ("@Disabled\\b", "@Ignore\\b", "@Skipped", "@Disabled"))
+        self.assertEqual(java.skip_patterns, (DISABLED, IGNORE, "@Skipped", "@Disabled"))
         self.assertIs(java.counter, java_loc)
         self.assertIs(language_of("src/main/java/org/example/app/Old.jav", [java]), java)
 
     def test_built_in_java_skip_patterns(self):
-        self.assertEqual(BUILT_IN[JAVA].skip_patterns, ("@Disabled\\b", "@Ignore\\b"))
+        self.assertEqual(BUILT_IN[JAVA].skip_patterns, (DISABLED, IGNORE))
         (java,) = languages([{"name": "java", "skip_patterns": []}])
-        self.assertEqual(java.skip_patterns, ("@Disabled\\b", "@Ignore\\b"))  # no entry removes one
+        self.assertEqual(java.skip_patterns, (DISABLED, IGNORE))  # no entry removes one
         cases = {
             "    @Disabled": True,
+            "    @org.junit.jupiter.api.Disabled": True,
             '    @Disabled("flaky")': True,
             "    @Ignore": True,
+            "    @org.junit.Ignore": True,
+            "    @Test @app$util.Disabled": True,
             "    // @Disabled": True,  # comments are not stripped
-            "    @DisabledOnOs(OS.WINDOWS)": False,
+            "    @DisabledOnOs(MAC)": False,
+            "    @org.junit.jupiter.api.condition.DisabledOnOs(MAC)": False,
             "    @IgnoreRest": False,
+            "    Disabled": False,
             "    @Test": False,
         }
         patterns = [re.compile(pattern) for pattern in java.skip_patterns]

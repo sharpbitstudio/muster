@@ -1,7 +1,8 @@
 """The languages whose lines of code `loc` counts, their line counters and the skip markers that
 `tests` looks for.
 
-Built in is only Java, counted by muster.lang.java, with the skip patterns of a disabled JUnit test.
+Built in is only Java, counted by muster.lang.java, with the skip patterns of a disabled JUnit test:
+`@Disabled` and `@Ignore`, by the simple or a qualified name.
 Each [[language]] entry of the profile with a new name adds a language, counted by the generic
 counter, with only its own skip patterns; an entry named after a built-in language adds extensions
 and skip patterns after the built-in ones and keeps its counter: no entry removes a built-in pattern.
@@ -49,7 +50,12 @@ class Language:
 
 BUILT_IN: dict[str, Language] = {
     JAVA: Language(
-        JAVA, (".java",), JAVA_LINE_COMMENT, JAVA_BLOCK_COMMENT, (r"@Disabled\b", r"@Ignore\b"), java_loc
+        JAVA,
+        (".java",),
+        JAVA_LINE_COMMENT,
+        JAVA_BLOCK_COMMENT,
+        (r"@(?:[\w$]+\.)*Disabled\b", r"@(?:[\w$]+\.)*Ignore\b"),  # the simple or a qualified name
+        java_loc,
     ),
 }
 
