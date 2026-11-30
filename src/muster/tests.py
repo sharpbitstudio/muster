@@ -43,6 +43,7 @@ TITLE = "Tests"
 TEXT_CHARS = 200  # of a marker line in the Markdown and in a flag detail; the data keeps it whole
 MARKERS_SHOWN = 100  # skip markers listed in the Markdown
 _COUNT_RE = re.compile(r"[0-9]+")
+_HINT_CHARS = 20  # of a count out of range that the usage hint repeats
 
 
 def is_count(text: str) -> bool:
@@ -62,8 +63,8 @@ def baseline_argument(text: str) -> int | str:
         return text
     try:
         return long_number(text, 0)
-    except ValueError as exc:
-        hint = f"a file whose name is a number is given as ./{text}"
+    except ValueError as exc:  # the hint repeats only a short value
+        hint = f"a file whose name is a number is given as ./{text if len(text) <= _HINT_CHARS else 'N'}"
         raise argparse.ArgumentTypeError(f"a count {exc} ({hint})") from None
 
 

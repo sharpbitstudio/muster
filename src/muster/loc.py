@@ -143,7 +143,7 @@ def _split(
     return change
 
 
-def over_budget(test: int, main: int, ratio: float, grace: int) -> bool:
+def over_budget(test: int, main: int, ratio: int | float, grace: int) -> bool:
     """Whether `test` added test lines are over the budget for `main` added main lines: above
     `ratio` times them, compared exactly with the ratio as the profile gives it, and above `grace`.
     Equality is not over."""

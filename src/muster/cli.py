@@ -200,8 +200,10 @@ def build_parser() -> argparse.ArgumentParser:
     return parser
 
 
-# What argparse takes as a negative number, and so as a value rather than an option.
-_NEGATIVE_NUMBER = re.compile(r"-\d+$|-\d*\.\d+$")
+# What argparse takes as a negative number, and so as a value rather than an option (with .match()):
+# from Python 3.14 any word that starts with -, an optional . and a digit; before, only a whole
+# integer or decimal such as -1 or -.5.
+_NEGATIVE_NUMBER = re.compile(r"-\.?\d" if sys.version_info >= (3, 14) else r"-\d+$|-\d*\.\d+$")
 # Every option string of build_parser(), at every level (a test keeps the two equal).
 OPTIONS = frozenset(
     "-h --help --repo --config --format --json-out --strict --strict-only --fail-on-error --summary-file"
