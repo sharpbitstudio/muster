@@ -464,7 +464,6 @@ class ReadBaselineTest(unittest.TestCase):
             ("not JSON", b"{", no_json),
             ("NaN", b'{"a": NaN}', no_json),
             ("an infinity", b'{"a": 1e400}', no_json),
-            ("nested past the recursion limit", b"[" * 100_000 + b"]" * 100_000, no_json),
             ("not an object", b"[]", no_envelope),
             ("no schema_version", self.changed(schema_version=KeyError), no_envelope),
             ("schema_version true", self.changed(schema_version=True), no_envelope),
@@ -494,6 +493,15 @@ class ReadBaselineTest(unittest.TestCase):
         for case, document, message in cases:
             with self.subTest(case):
                 self.assertEqual(self.read(document), message)
+
+    def test_document_nested_too_deeply(self):
+        # Python 3.14 and later bound the nesting of the JSON reader by the C stack, so on some
+        # systems a deep document is read and is then no envelope; either way it is an input error.
+        deep = b"[" * 100_000 + b"]" * 100_000
+        no_json = "base.json: not a JSON document"
+        self.assertIn(self.read(deep), (no_json, "base.json: not a muster envelope of schema 1"))
+        with mock.patch("muster.tests.strict_json", side_effect=RecursionError):
+            self.assertEqual(self.read(b"[]"), no_json)
 
 
 class SkipMarkerTest(TestsCase):
