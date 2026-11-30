@@ -14,8 +14,10 @@ import sys
 import traceback
 
 MINIMUM = (3, 11)
-# What argparse takes as a negative number, and so as a value rather than an option.
-NEGATIVE_NUMBER = re.compile(r"-\d+$|-\d*\.\d+$")
+# What argparse takes as a negative number, and so as a value rather than an option (with .match()):
+# from Python 3.14 any word that starts with -, an optional . and a digit; before, only a whole
+# integer or decimal such as -1 or -.5.
+NEGATIVE_NUMBER = re.compile(r"-\.?\d" if sys.version_info >= (3, 14) else r"-\d+$|-\d*\.\d+$")
 # The commands and every option string of the command line, at every level (tests keep them equal
 # to those of muster.cli).
 COMMANDS = ("version", "policy", "coverage", "duration", "loc", "tests", "mutation", "coverage-diff", "mutation-diff")

@@ -462,6 +462,12 @@ class FlagRecordTest(unittest.TestCase):
             with self.subTest(subject=subject), self.assertRaises(TypeError):
                 Flag("probe", "info", "tests", None, subject, "a probe")
 
+    def test_detail_is_one_line(self):
+        self.assertEqual(Flag("probe", "info", "tests", None, ("abc",), "one plain line").detail, "one plain line")
+        for detail in ("first\nsecond", "a\r", "first" + chr(0x2028) + "second"):
+            with self.subTest(detail=detail), self.assertRaises(ValueError):
+                Flag("probe", "info", "tests", None, ("abc",), detail)
+
     def test_encode(self):
         cases = {"%": "%25", ":": "%3A", "#": "%23", "%3A": "%253A", "a:b#c%d": "a%3Ab%23c%25d", "src/app": "src/app"}
         for part, expected in cases.items():

@@ -115,9 +115,11 @@ def _integer(value: object) -> bool:
 
 def read_baseline(value: str) -> Baseline:
     """The counts of the tests section of the muster envelope in the file `value`, relative to the
-    working directory. The section must be the only one named tests, have no errors and give
-    executed and skipped as integers from 0 to LONG_MAX; the exit code and the verdict of the
-    envelope do not matter. Any other file is a ReportError that names it as typed."""
+    working directory. The section must be the only one named tests and give executed and skipped
+    as integers from 0 to LONG_MAX; its errors, the exit code and the verdict of the envelope do not
+    matter, as the counts decide: a run whose own baseline was missing still gives its counts, and a
+    JUnit file that could not be read leaves them null. Any other file is a ReportError that names
+    it as typed."""
     path = Path(value)
     try:
         mode = os.stat(path).st_mode
@@ -149,9 +151,6 @@ def read_baseline(value: str) -> Baseline:
         raise ReportError(f"{value}: no tests section")
     if len(found) > 1:
         raise ReportError(f"{value}: {len(found)} tests sections")
-    errors = found[0].get("errors")
-    if not isinstance(errors, list) or errors:
-        raise ReportError(f"{value}: the tests section has errors")
     data = found[0].get("data")
     numbers = (data.get("executed"), data.get("skipped")) if isinstance(data, dict) else (None, None)
     if not all(_integer(number) and 0 <= number <= LONG_MAX for number in numbers):

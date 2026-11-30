@@ -546,6 +546,15 @@ class BudgetTest(LocCase):
         expected = self.budget(65, 0, True, [REASON, "the printer has many shapes"])
         self.assertEqual(outcome.data["budget"], expected)
 
+    def test_custom_trailer_key_is_the_only_one_read(self):
+        self.write("muster.toml", PROFILE + 'budget_trailer = "Test-Reason"\n')
+        self.add_lines(0, 40, 20)
+        self.commit_on_feature("Add the parser cases\n\nTest-Budget: one reason\nTest-Reason: another reason\n")
+        outcome = self.quiet("--base", "main")
+        self.assertEqual(outcome.data["budget"]["trailer"], "Test-Reason")
+        self.assertEqual(outcome.data["budget"]["justification"], ["another reason"])
+        self.assertIn(self.budget_line(60, 0, "over budget, justified: `another reason`."), outcome.summary)
+
     def test_over_budget_without_a_trailer_warns_and_never_fails(self):
         self.add_lines(0, 40, 20)
         self.commit_on_feature("Add the parser cases\n\nRefs: #12\n")

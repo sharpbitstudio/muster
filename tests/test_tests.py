@@ -316,6 +316,24 @@ class StateTableTest(TestsCase):
                 self.assertIn(f"**ERROR**: some inputs could not be read:\n\n- {code_span(error)}\n", outcome.summary)
                 self.assertIn("The totals are left out: a JUnit file could not be read.\n", outcome.summary)
 
+    def test_junit_file_that_cannot_be_read_leaves_the_totals_out(self):
+        read_bytes = Path.read_bytes
+
+        def denied(path: Path) -> bytes:
+            if path.name == Path(LEDGER_XML).name:
+                raise PermissionError(13, "Permission denied")
+            return read_bytes(path)
+
+        for options, code in (([], 0), (["--fail-on-error"], 1)):
+            with self.subTest(options=options):
+                with mock.patch.object(Path, "read_bytes", autospec=True, side_effect=denied):
+                    outcome = self.run_tests(*options)
+                self.assertEqual((outcome.code, outcome.section["verdict"]), (code, "error"), outcome.err)
+                (error,) = outcome.section["errors"]
+                self.assertTrue(error.startswith(f"{LEDGER_XML}: "), error)
+                self.assertEqual(outcome.totals, dict.fromkeys(TOTALS))
+                self.assertEqual(outcome.verdict, f"tests: ERROR ({error})")
+
     def test_baseline_error_keeps_the_totals(self):
         self.baseline(b"[]")
         outcome = self.run_tests("--baseline", "base.json", "--fail-on-error")
@@ -398,6 +416,20 @@ class BaselineOptionTest(TestsCase):
         env = json.loads(self.json_out.read_bytes().decode("ascii"))
         self.assertEqual(env["sections"][0]["data"]["baseline"]["executed"], 6)
 
+    def test_each_run_is_the_baseline_of_the_next_after_a_missing_one(self):
+        code, _, err = self.main("tests", "--baseline", "prev.json", "--json-out", "cur.json")
+        self.assertEqual(code, 0, err)
+        first = json.loads((self.work / "cur.json").read_bytes().decode("ascii"))["sections"][0]
+        self.assertEqual(first["errors"], ["no baseline at prev.json"])
+        self.assertEqual({key: first["data"][key] for key in TOTALS}, TOTALS)
+        self.write(LEDGER_XML, junit_xml("org.example.app.LedgerTest", passed=0))  # one executed test fewer
+        outcome = self.run_tests("--baseline", "cur.json")
+        self.assertEqual((outcome.code, outcome.section["errors"]), (0, []), outcome.err)
+        commit = self.git("rev-parse", "HEAD")
+        self.assertEqual(outcome.data["baseline"], {"executed": 4, "skipped": 1, "commit": commit, "source": "file"})
+        self.assertEqual(outcome.data["drop"], {"executed": 1, "skipped_rise": 0})
+        self.assertEqual(outcome.flag_ids, ["test-count-drop::4->3#1"])
+
     def test_type_of_the_value(self):
         self.assertEqual(tests.baseline_argument("42"), 42)
         self.assertEqual(tests.baseline_argument("./42"), "./42")
@@ -458,6 +490,15 @@ class ReadBaselineTest(unittest.TestCase):
             (self.folder / "base.json").write_bytes(json.dumps(envelope_doc(executed=executed)).encode("ascii"))
             self.assertEqual(tests.read_baseline("base.json").executed, executed)
 
+    def test_errors_of_the_section_do_not_matter_when_it_has_counts(self):
+        data = {"executed": 3, "skipped": 2}
+        cases = (("errors", ["no baseline at older.json"]), ("no errors key", KeyError), ("errors null", None))
+        for case, errors in cases:
+            with self.subTest(case):
+                document = self.section(errors=errors, data=data)
+                (self.folder / "base.json").write_bytes(json.dumps(document).encode("ascii"))
+                self.assertEqual(tests.read_baseline("base.json"), tests.Baseline(3, 2, "c0ffee", "file"))
+
     def test_file_that_cannot_be_read(self):
         (self.folder / "folder.json").mkdir()
         (self.folder / "plain").write_bytes(b"")
@@ -487,7 +528,6 @@ class ReadBaselineTest(unittest.TestCase):
         no_json = "base.json: not a JSON document"
         no_envelope = "base.json: not a muster envelope of schema 1"
         no_counts = "base.json: the tests section has no counts"
-        has_errors = "base.json: the tests section has errors"
         loc = {"name": "loc", "errors": [], "data": {}}
         tests_section = envelope_doc()["sections"][0]
         cases = [
@@ -507,9 +547,9 @@ class ReadBaselineTest(unittest.TestCase):
             ("only other sections", self.changed(sections=[loc, "tests"]), "base.json: no tests section"),
             ("two tests sections", self.changed(sections=[tests_section, loc, tests_section]),
              "base.json: 2 tests sections"),
-            ("errors", self.section(errors=["build/test-results/TEST-a.xml: not a file"]), has_errors),
-            ("no errors key", self.section(errors=KeyError), has_errors),
-            ("errors null", self.section(errors=None), has_errors),
+            ("errors and null counts", self.section(errors=["build/test-results/TEST-a.xml: not a file"],
+                                                    data=dict.fromkeys(("executed", "skipped", "failed", "suites"))),
+             no_counts),
             ("data a list", self.section(data=[4, 1]), no_counts),
             ("no data", self.section(data=None), no_counts),
             ("executed null", self.section(data={"executed": None, "skipped": 1}), no_counts),
@@ -670,6 +710,31 @@ class SkipMarkerTest(TestsCase):
         self.assertEqual(outcome.data["skip_markers_added"], [{"path": LEDGER_TEST, "line": 1, "text": "@Ignore"}])
         self.assertNotIn("Skip markers not evaluated", outcome.summary)
         self.assertNotIn("README.md", outcome.summary)
+
+    def test_tracked_file_without_skip_patterns_is_not_scanned(self):
+        scenarios = '\n[[language]]\nname = "scenarios"\nextensions = [".feature"]\nline_comment = "#"\n'
+        cases = (
+            # (case, include globs, languages of the profile, the tracked file of the test set)
+            ("no language", '"**/*.java", "**/*.md"', "", f"{TESTS}/README.md"),
+            ("a language without skip patterns", '"**/*.java", "**/*.feature"', scenarios, f"{TESTS}/flow.feature"),
+        )
+        for case, include, languages, other in cases:
+            with self.subTest(case):
+                self.write("muster.toml", PROFILE.replace(INCLUDE_LINE, f"include = [{include}]\n") + languages)
+                self.write(other, "first line\n")
+                self.write(ENGINE_TEST, ENGINE_TEST_TEXT)
+                self.git("add", "-A")
+                self.git("commit", "-q", "-m", case)
+                self.git("branch", "-f", "main")
+                self.write(other, "first line\n    @Disabled\n")
+                self.write(ENGINE_TEST, ENGINE_TEST_TEXT.replace("    @Test", "    @Disabled\n    @Test"))
+                with mock.patch("muster.tests.language_of", wraps=tests.language_of) as spy:
+                    outcome = self.run_tests("--base", "main")
+                self.assertIn(other, [call.args[0] for call in spy.call_args_list])  # in the test set, its lines added
+                self.assertEqual((outcome.code, outcome.section["errors"]), (0, []), outcome.out + outcome.err)
+                expected = [{"path": ENGINE_TEST, "line": 2, "text": "    @Disabled"}]
+                self.assertEqual(outcome.data["skip_markers_added"], expected)
+                self.assertEqual(outcome.flag_ids, [f"skip-marker:{ENGINE_TEST}:{sha1('    @Disabled')}#1"])
 
     def test_test_folder_under_the_source_roots_is_scanned(self):
         self.write("muster.toml", PROFILE.replace('roots = ["src/main/java"]\n', 'roots = ["src"]\n'))
