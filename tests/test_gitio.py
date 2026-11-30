@@ -817,10 +817,22 @@ class TrailerValuesTest(GitRepoCase):
             trailer_values(self.repo, self.base, "no-such-ref", "Test-Budget")
 
     def test_git_without_trailer_keys_is_a_report_error(self):
-        old_output = chr(0) + "%(trailers:key=Test-Budget,valueonly,unfold)\n"
-        with mock.patch("muster.gitio.git", return_value=old_output), self.assertRaises(ReportError) as caught:
-            trailer_values(self.repo, self.base, "HEAD", "Test-Budget")
-        self.assertEqual(str(caught.exception), "git log does not support trailer keys (git 2.22 or newer is needed)")
+        record = chr(0) + "%(trailers:key=Test-Budget,valueonly,unfold)\n"
+        for commits in (1, 2):
+            with self.subTest(commits=commits), mock.patch("muster.gitio.git", return_value=record * commits):
+                with self.assertRaises(ReportError) as caught:
+                    trailer_values(self.repo, self.base, "HEAD", "Test-Budget")
+                message = "git log does not support trailer keys (git 2.22 or newer is needed)"
+                self.assertEqual(str(caught.exception), message)
+
+    def test_value_that_names_the_placeholder_is_a_value(self):
+        self.commit_message("Add the reader\n\nTest-Budget: covers the %(trailers:key=...) reader\nRefs: #12\n")
+        values = trailer_values(self.repo, self.base, "HEAD", "Test-Budget")
+        self.assertEqual(values, ["covers the %(trailers:key=...) reader"])
+        stand_in = chr(0) + "covers the %(trailers:key=Test-Budget,valueonly,unfold) reader\n"
+        with mock.patch("muster.gitio.git", return_value=stand_in):
+            values = trailer_values(self.repo, self.base, "HEAD", "Test-Budget")
+        self.assertEqual(values, ["covers the %(trailers:key=Test-Budget,valueonly,unfold) reader"])
 
 
 class GitNotRunnableTest(GitRepoCase):

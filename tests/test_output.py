@@ -456,6 +456,12 @@ class FlagRecordTest(unittest.TestCase):
             with self.subTest(severity=severity), self.assertRaises(ValueError):
                 flagged("tests", "probe", None, severity=severity)
 
+    def test_subject_is_a_tuple_of_str(self):
+        self.assertEqual(Flag("probe", "info", "tests", None, (), "none").subject, ())
+        for subject in ("abc", ["abc"], ("abc", 7), (None,)):
+            with self.subTest(subject=subject), self.assertRaises(TypeError):
+                Flag("probe", "info", "tests", None, subject, "a probe")
+
     def test_encode(self):
         cases = {"%": "%25", ":": "%3A", "#": "%23", "%3A": "%253A", "a:b#c%d": "a%3Ab%23c%25d", "src/app": "src/app"}
         for part, expected in cases.items():
@@ -519,6 +525,16 @@ class ReportFlagTest(unittest.TestCase):
 
     def test_no_flags_by_default(self):
         self.assertEqual(Report("tests").flags, [])
+
+    def test_subject_is_a_sequence_of_str(self):
+        rep = Report("tests")
+        rep.flag("probe", "info", None, ("abc",), "a tuple")
+        rep.flag("probe", "info", None, ["def", "ghi"], "a list")
+        self.assertEqual([flag.subject for flag in rep.flags], [("abc",), ("def", "ghi")])
+        for subject in ("abc", ["abc", 7]):
+            with self.subTest(subject=subject), self.assertRaises(TypeError):
+                rep.flag("probe", "info", None, subject, "a probe")
+        self.assertEqual(len(rep.flags), 2)
 
 
 class EnvelopeFlagsTest(unittest.TestCase):

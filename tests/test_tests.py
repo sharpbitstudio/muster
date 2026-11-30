@@ -452,6 +452,13 @@ class ReadBaselineTest(unittest.TestCase):
             tests.read_baseline("base.json")
         self.assertEqual(str(caught.exception), "base.json: cannot read: Permission denied")
 
+    def test_read_failure_after_a_good_stat(self):
+        (self.folder / "base.json").write_bytes(json.dumps(envelope_doc()).encode("ascii"))
+        denied = PermissionError(13, "Permission denied")
+        with mock.patch.object(Path, "read_bytes", side_effect=denied), self.assertRaises(ReportError) as caught:
+            tests.read_baseline("base.json")
+        self.assertTrue(str(caught.exception).startswith("base.json: cannot read: "), caught.exception)
+
     def test_every_error_of_the_content(self):
         no_json = "base.json: not a JSON document"
         no_envelope = "base.json: not a muster envelope of schema 1"
@@ -555,23 +562,32 @@ class SkipMarkerTest(TestsCase):
         self.assertEqual(outcome.flag_ids[0], f"skip-marker:{ENGINE_TEST}:{sha1('    @Disabled')}#1")
 
     def test_no_merge_base(self):
-        outcome = self.run_tests("--base", "no-such-ref", "--strict")
-        self.assertEqual((outcome.code, outcome.section["verdict"]), (0, "pass"))
-        self.assertEqual((outcome.data["skip_markers_added"], outcome.env["flags"]), (None, []))
         note = "no merge-base with no-such-ref: skip markers not evaluated"
-        self.assertEqual(outcome.verdict, f"tests: {TOTALS_TEXT}; no baseline: drop not evaluated; {note}")
-        self.assertIn("No merge-base with `no-such-ref`: skip markers not evaluated.\n", outcome.summary)
+        for options in ([], ["--strict"]):
+            with self.subTest(options=options):
+                outcome = self.run_tests("--base", "no-such-ref", *options)
+                self.assertEqual((outcome.code, outcome.section["verdict"]), (0, "warn"))
+                self.assertEqual((outcome.section["violation"], outcome.section["errors"]), (False, []))
+                self.assertEqual((outcome.data["skip_markers_added"], outcome.env["flags"]), (None, []))
+                self.assertEqual(outcome.annotations, [f"::warning title=Tests::{note}"])
+                self.assertEqual(outcome.verdict, f"tests: {TOTALS_TEXT}; no baseline: drop not evaluated; {note}")
+                self.assertIn("No merge-base with `no-such-ref`: skip markers not evaluated.\n", outcome.summary)
 
     def test_git_failure_is_a_note(self):
         self.write(LEDGER_TEST, "@Ignore\n")
         failure = ReportError("git diff failed: a `quoted`\nsecond line")
-        with mock.patch("muster.tests.diff_since", side_effect=failure):
-            outcome = self.run_tests("--base", "main", "--strict")
-        self.assertEqual((outcome.code, outcome.section["verdict"], outcome.section["errors"]), (0, "pass", []))
-        self.assertEqual((outcome.data["skip_markers_added"], outcome.env["flags"]), (None, []))
         reason = "skip markers not evaluated: git diff failed: a `quoted`\nsecond line"
-        self.assertEqual(outcome.verdict, f"tests: {TOTALS_TEXT}; no baseline: drop not evaluated; {reason}")
-        self.assertIn("Skip markers not evaluated: `git diff failed: a 'quoted' second line`\n", outcome.summary)
+        for options in ([], ["--strict"]):
+            with self.subTest(options=options):
+                with mock.patch("muster.tests.diff_since", side_effect=failure):
+                    outcome = self.run_tests("--base", "main", *options)
+                self.assertEqual((outcome.code, outcome.section["verdict"]), (0, "warn"))
+                self.assertEqual((outcome.section["violation"], outcome.section["errors"]), (False, []))
+                self.assertEqual((outcome.data["skip_markers_added"], outcome.env["flags"]), (None, []))
+                self.assertEqual(outcome.annotations, [f"::warning title=Tests::{reason.replace(chr(10), '%0A')}"])
+                self.assertEqual(outcome.verdict, f"tests: {TOTALS_TEXT}; no baseline: drop not evaluated; {reason}")
+                summary = "Skip markers not evaluated: `git diff failed: a 'quoted' second line`\n"
+                self.assertIn(summary, outcome.summary)
 
     def test_untracked_file_that_cannot_be_read_is_a_note(self):
         self.write(LEDGER_TEST, "@Ignore\n")
@@ -587,6 +603,38 @@ class SkipMarkerTest(TestsCase):
         self.assertEqual((outcome.code, outcome.data["skip_markers_added"]), (0, None))
         self.assertIn(f"Skip markers not evaluated: `{LEDGER_TEST}: cannot read: Permission denied`\n", outcome.summary)
         self.assertEqual(outcome.section["errors"], [])
+
+    def test_untracked_file_without_a_language_is_never_opened(self):
+        self.write("muster.toml", PROFILE.replace(INCLUDE_LINE, 'include = ["**/*.java", "**/*.md"]\n'))
+        self.write(LEDGER_TEST, "@Ignore\n")
+        self.write(f"{TESTS}/README.md", "@Disabled\n")
+        read_bytes, lstat = Path.read_bytes, os.lstat
+
+        def denied(call):
+            def stand_in(path, *args, **kwargs):
+                if os.fspath(path).endswith("README.md"):
+                    raise PermissionError(13, "Permission denied")
+                return call(path, *args, **kwargs)
+
+            return stand_in
+
+        with (
+            mock.patch.object(Path, "read_bytes", autospec=True, side_effect=denied(read_bytes)),
+            mock.patch("muster.tests.os.lstat", side_effect=denied(lstat)),
+        ):
+            outcome = self.run_tests("--base", "main")
+        self.assertEqual((outcome.code, outcome.section["errors"]), (0, []), outcome.err)
+        self.assertEqual(outcome.data["skip_markers_added"], [{"path": LEDGER_TEST, "line": 1, "text": "@Ignore"}])
+        self.assertNotIn("Skip markers not evaluated", outcome.summary)
+        self.assertNotIn("README.md", outcome.summary)
+
+    def test_test_folder_under_the_source_roots_is_scanned(self):
+        self.write("muster.toml", PROFILE.replace('roots = ["src/main/java"]\n', 'roots = ["src"]\n'))
+        self.write(ENGINE_TEST, "class EngineTest {\n    @Disabled\n}\n")
+        outcome = self.run_tests("--base", "main")
+        self.assertEqual(outcome.code, 0, outcome.out + outcome.err)
+        expected = [{"path": ENGINE_TEST, "line": 2, "text": "    @Disabled"}]
+        self.assertEqual(outcome.data["skip_markers_added"], expected)
 
     def test_no_test_folders_runs_no_git_without_a_pathspec(self):
         self.write("muster.toml", PROFILE.replace(TESTS_LINE, "tests = []\n"))
@@ -617,6 +665,15 @@ class SkipMarkerTest(TestsCase):
         self.assertEqual([item["path"] for item in outcome.data["skip_markers_added"]], [LEDGER_TEST])
         note = "Untracked files not scanned for skip markers (not a regular file inside the repository):\n\n"
         self.assertIn(f"{note}- `{TESTS}/AliasTest.java`\n", outcome.summary)
+
+    def test_untracked_link_without_a_language_is_not_noted(self):
+        self.write("muster.toml", PROFILE.replace(INCLUDE_LINE, 'include = ["**/*.java", "**/*.md"]\n'))
+        self.write(LEDGER_TEST, "@Ignore\n")
+        self.link(Path("LedgerTest.java"), self.repo / TESTS / "alias.md")
+        outcome = self.run_tests("--base", "main")
+        self.assertEqual([item["path"] for item in outcome.data["skip_markers_added"]], [LEDGER_TEST])
+        self.assertNotIn("Untracked files not scanned", outcome.summary)
+        self.assertNotIn("alias.md", outcome.summary)
 
     def test_file_outside_the_root_is_skipped_with_a_note(self):
         outside = self.root / "outside"
@@ -654,6 +711,50 @@ class SkipMarkerTest(TestsCase):
                 self.assertEqual(len(items), min(count, tests.MARKERS_SHOWN))
                 self.assertEqual(len(outcome.env["flags"]), count)
                 self.assertEqual("(+1 more)" in outcome.summary.splitlines(), count > tests.MARKERS_SHOWN)
+
+
+class CombinedOptionsTest(TestsCase):
+    """--base main and --baseline in one run: the flags of the counts come before the markers."""
+
+    def marker_ids(self, *paths_and_texts: tuple[str, str]) -> list[str]:
+        return [f"skip-marker:{path}:{sha1(text)}#1" for path, text in paths_and_texts]
+
+    def test_baseline_and_base(self):
+        self.write(ENGINE_TEST, "class EngineTest {\n    @Disabled\n    @Test\n    void runs() {}\n}\n")
+        self.write(LEDGER_TEST, "@Ignore\n")  # untracked
+        markers = self.marker_ids((ENGINE_TEST, "    @Disabled"), (LEDGER_TEST, "@Ignore"))
+        rows = [
+            # (baseline executed, flag ids of the counts, verdict part of the counts)
+            (6, ["test-count-drop::6->4#1", "skipped-rise::0->1#1"], "executed -2 against the baseline, skipped +1"),
+            (3, ["skipped-rise::0->1#1"], "no drop against the baseline, skipped +1"),
+        ]  # fmt: skip
+        for executed, ids, part in rows:
+            with self.subTest(executed=executed):
+                self.baseline(envelope_doc(executed=executed))
+                outcome = self.run_tests("--base", "main", "--baseline", "base.json", "--strict")
+                self.assertEqual((outcome.code, outcome.section["verdict"]), (0, "warn"), outcome.err)
+                self.assertEqual(outcome.flag_ids, ids + markers)
+                self.assertEqual(outcome.verdict, f"tests: {TOTALS_TEXT}; {part}; 2 skip marker(s) added")
+
+    def test_baseline_and_base_without_usable_results(self):
+        self.write(LEDGER_TEST, "@Ignore\n")
+        markers = self.marker_ids((LEDGER_TEST, "@Ignore"))
+        self.no_results()
+        self.baseline(envelope_doc(executed=6))
+        outcome = self.run_tests("--base", "main", "--baseline", "base.json")
+        self.assertEqual((outcome.code, outcome.section["verdict"]), (0, "not-evaluated"), outcome.err)
+        self.assertEqual(outcome.flag_ids, ["test-count-drop::6->0#1"] + markers)
+        verdict = f"{NOT_EVALUATED}; executed -6 against the baseline; 1 skip marker(s) added"
+        self.assertEqual(outcome.verdict, verdict)
+        # a JUnit file that cannot be read and a missing baseline file: both errors, in that order
+        self.broken_results()
+        outcome = self.run_tests("--base", "main", "--baseline", "missing.json")
+        self.assertEqual((outcome.code, outcome.section["verdict"]), (0, "error"), outcome.err)
+        junit_error, baseline_error = outcome.section["errors"]
+        self.assertTrue(junit_error.startswith(f"{LEDGER_XML}: not well-formed XML: "), junit_error)
+        self.assertEqual(baseline_error, "no baseline at missing.json")
+        self.assertEqual(outcome.verdict, f"tests: ERROR ({junit_error})")
+        self.assertEqual(outcome.flag_ids, markers)
 
 
 class SubfolderSkipMarkerTest(TestsCase):

@@ -65,7 +65,10 @@ class Report:
 
     def flag(self, kind: str, severity: str, path: str | None, subject: Sequence[str], detail: str) -> None:
         """A flag of this section. It changes no exit code, no violation and no verdict, and makes no
-        annotation: a section that flags a weakening makes its own warning."""
+        annotation: a section that flags a weakening makes its own warning. `subject` is a sequence
+        of str, kept as a tuple; a str, which would split into its characters, is a TypeError."""
+        if isinstance(subject, str):  # a bug of the section, as Flag's own checks
+            raise TypeError(f"flag subject {subject!r} is a str, not a sequence of its parts")
         self.flags.append(Flag(kind, severity, self.name, path, tuple(subject), detail))
 
     def violated(self, title: str, message: str) -> None:

@@ -522,6 +522,15 @@ class SameFileTest(TreeCase):
             return Path(str(self.target).swapcase())
         raise AssertionError(row)
 
+    def spellings(self, row: str) -> list[Path]:
+        """The other names of self.target of a row: two for the trailing dot or space, which Win32
+        drops from a name on open, else the one of spelling()."""
+        if row != "a trailing dot or space":
+            return [self.spelling(row)]
+        if os.name != "nt":
+            self.skipTest("a Windows spelling")
+        return [self.folder / "base.json.", self.folder / "base.json "]
+
     ROWS = (
         "a .. segment",
         "relative against absolute",
@@ -531,6 +540,7 @@ class SameFileTest(TreeCase):
         "the device prefix",
         "a UNC path through the admin share",
         "another case",
+        "a trailing dot or space",
     )
 
     def test_every_spelling_is_the_same_file(self):
@@ -541,9 +551,9 @@ class SameFileTest(TreeCase):
                 self.target.unlink()
             for row in self.ROWS:
                 with self.subTest(row=row, target=state):
-                    other = self.spelling(row)
-                    self.assertTrue(same_file(other, self.target))
-                    self.assertTrue(same_file(self.target, other))
+                    for other in self.spellings(row):
+                        self.assertTrue(same_file(other, self.target), other)
+                        self.assertTrue(same_file(self.target, other), other)
 
     def test_two_files_of_one_folder_are_not_the_same(self):
         for state in ("there", "absent"):

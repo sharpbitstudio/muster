@@ -282,17 +282,20 @@ def trailer_values(repo: Path, base: str, head: str, key: str) -> list[str]:
     decides what a trailer is (the last paragraph of the message, the key without regard to case)
     and joins a folded value into one line; each value is stripped, and an empty one dropped. The
     record of each commit starts with a NUL, and each of its lines is one value. A git failure, or
-    a git older than 2.22, which has no `key=` and `valueonly`, raises ReportError."""
+    a git older than 2.22, which has no `key=` and `valueonly` and writes the placeholder itself as
+    the record of a commit, raises ReportError; a value that only contains `%(trailers` is a value."""
+    placeholder = f"%(trailers:key={key},valueonly,unfold)"
     try:
         out = git(
             repo, "-c", "log.showSignature=false", "log", "--no-show-signature", "--reverse",
-            f"--format=%x00%(trailers:key={key},valueonly,unfold)", f"{base}..{head}",
+            f"--format=%x00{placeholder}", f"{base}..{head}",
         )  # fmt: skip
     except OSError as exc:
         raise ReportError(f"git log could not run: {exc.strerror or exc}") from exc
-    if "%(trailers" in out:  # an older git writes the placeholder it does not know as it is
+    commits = out.split("\0")[1:]
+    if any(record.strip() == placeholder for record in commits):  # an older git writes it as it is
         raise ReportError("git log does not support trailer keys (git 2.22 or newer is needed)")
     values: list[str] = []
-    for record in out.split("\0")[1:]:
+    for record in commits:
         values += [value for value in (line.strip() for line in record.split("\n")) if value]
     return values

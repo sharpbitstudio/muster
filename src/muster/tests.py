@@ -13,7 +13,8 @@ ones are flagged as weakening. A baseline file that cannot be used is an input e
 still reported. With --base, every line that the change adds to a file of the test set (the diff
 against the merge base, and every line of an untracked file) is matched against the skip patterns
 of the language of the file, and each line that one of them matches is a skip marker, flagged as
-weakening. A base without a merge base, or a git failure, leaves the markers out with a note.
+weakening; an untracked file is looked at only when its language has skip patterns. A base without
+a merge base, or a git failure, leaves the markers out with a note and a warning annotation.
 
 Each kind of weakening found gets one warning annotation. No finding sets a violation, so none
 changes the exit code: only an input error does, as in every section.
@@ -33,7 +34,7 @@ from muster.adapters import LONG_MAX, junit, long_number, strict_json
 from muster.config import Config, ConfigError, require
 from muster.coverage import ref_argument
 from muster.gitio import added_lines, diff_since, records, untracked_under
-from muster.lang import language_of
+from muster.lang import Language, language_of
 from muster.paths import SourceSets, path_key, resolve_glob, source_sets
 from muster.report import ENVELOPE_SCHEMA_VERSION, Report, ReportError, code_span, md_path, one_line, shown_names
 
@@ -166,10 +167,11 @@ def _inside(root: Path, file: Path) -> bool:
 
 
 def _untracked_text(root: Path, path: str, skipped: list[str]) -> str | None:
-    """The text of an untracked file of the test set, decoded as UTF-8 with every bad byte replaced.
-    Only a regular file that is no link, and whose resolved path is under the resolved root, is
-    read, as text from outside the repository would else reach the summary; any other is added to
-    `skipped`, and None is returned. A file that cannot be looked at or read raises ReportError."""
+    """The text of an untracked file of the test set whose language has skip patterns, decoded as
+    UTF-8 with every bad byte replaced. Only a regular file that is no link, and whose resolved path
+    is under the resolved root, is read, as text from outside the repository would else reach the
+    summary; any other is added to `skipped`, and None is returned. A file that cannot be looked at
+    or read raises ReportError."""
     file = root / path
     try:
         if not stat.S_ISREG(os.lstat(file).st_mode) or not _inside(root, file):
@@ -180,15 +182,23 @@ def _untracked_text(root: Path, path: str, skipped: list[str]) -> str | None:
         raise ReportError(f"{path}: cannot read: {exc.strerror or exc}") from None
 
 
+def _has_patterns(path: str, langs: list[Language]) -> bool:
+    """Whether the file at `path` has a language with skip patterns."""
+    lang = language_of(path, langs)
+    return lang is not None and bool(lang.skip_patterns)
+
+
 def _added(cfg: Config, sets: SourceSets, commit: str, skipped: list[str]) -> dict[str, list[tuple[int, str]]]:
     """{path: [(line, text)]} of the files of the test set: the added lines of the diff from `commit`
-    to the work tree under source.tests, and every line of an untracked file (_untracked_text()).
-    A git failure, or an untracked file that cannot be read, raises ReportError."""
+    to the work tree under source.tests, and every line of an untracked file (_untracked_text())
+    whose language has skip patterns; any other untracked file is never opened. A git failure, or
+    an untracked file that cannot be read, raises ReportError."""
     folders = cfg.get("source.tests")
     diff = added_lines(diff_since(cfg.root, commit, folders), "")
     lines = {path: found for path, found in diff.items() if path in sets.tests}
+    langs = cfg.languages
     for path in untracked_under(cfg.root, folders):
-        if path in sets.tests:
+        if path in sets.tests and _has_patterns(path, langs):
             text = _untracked_text(cfg.root, path, skipped)
             if text is not None:
                 lines[path] = list(enumerate(records(text), 1))
@@ -198,9 +208,9 @@ def _added(cfg: Config, sets: SourceSets, commit: str, skipped: list[str]) -> di
 def skip_markers(cfg: Config, sets: SourceSets, commit: str, skipped: list[str]) -> list[Marker]:
     """The skip markers added since `commit`, by path and then by line: each added line of a file of
     the test set that a skip pattern of the file's language matches (re.search). A file without a
-    language, or whose language has no pattern, is not scanned. Untracked files that are not read
-    are added to `skipped`; a git failure, or an untracked file that cannot be read, raises
-    ReportError."""
+    language, or whose language has no pattern, is not scanned, and is never opened when it is
+    untracked. Untracked files with patterns that are not read are added to `skipped`; a git
+    failure, or an untracked file that cannot be read, raises ReportError."""
     langs = cfg.languages
     compiled: dict[str, re.Pattern[str]] = {}
     markers: list[Marker] = []
@@ -309,7 +319,8 @@ def _markers_part(
     args: argparse.Namespace, cfg: Config, sets: SourceSets, md: list[str]
 ) -> tuple[list[Marker] | None, str]:
     """With --base: the skip markers, None when they are not evaluated, and the part of the verdict;
-    their notes go to `md`. No merge base and a git failure are notes, never an input error."""
+    their notes go to `md`. No merge base and a git failure are notes, with a warning annotation
+    that run() makes, never an input error."""
     commit = getattr(args, "base_commit", None)
     if commit is None:
         md += [f"No merge-base with {md_path(args.base)}: skip markers not evaluated.", ""]
@@ -422,6 +433,8 @@ def run(args: argparse.Namespace, cfg: Config, rep: Report) -> None:
     if markers:
         shown = shown_names([f"{m.path}:{m.line}" for m in markers])
         rep.annotate("warning", TITLE, f"{len(markers)} skip marker(s) added: {shown}")
+    if base is not None and markers is None:  # not evaluated: the same text as the verdict part
+        rep.annotate("warning", TITLE, markers_part)
     rep.verdict = _verdict(totals, errors, drop, glob, markers_part)
     rep.data = {
         "executed": None if totals is None else _executed(totals),
