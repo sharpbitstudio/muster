@@ -281,13 +281,14 @@ def trailer_values(repo: Path, base: str, head: str, key: str) -> list[str]:
     in `repo`: oldest commit first, and in a commit in the order of its trailers. Git's own parser
     decides what a trailer is (the last paragraph of the message, the key without regard to case)
     and joins a folded value into one line; each value is stripped, and an empty one dropped. The
-    record of each commit starts with a NUL, and each of its lines is one value. A git failure, or
+    record of each commit starts with a NUL, and each of its lines is one value; the messages are
+    asked for in UTF-8, whatever i18n.logOutputEncoding the repository sets. A git failure, or
     a git older than 2.22, which has no `key=` and `valueonly` and writes the placeholder itself as
     the record of a commit, raises ReportError; a value that only contains `%(trailers` is a value."""
     placeholder = f"%(trailers:key={key},valueonly,unfold)"
     try:
         out = git(
-            repo, "-c", "log.showSignature=false", "log", "--no-show-signature", "--reverse",
+            repo, "-c", "log.showSignature=false", "log", "--no-show-signature", "--reverse", "--encoding=UTF-8",
             f"--format=%x00{placeholder}", f"{base}..{head}",
         )  # fmt: skip
     except OSError as exc:

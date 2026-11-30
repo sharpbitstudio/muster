@@ -26,8 +26,9 @@ class Flag:
     def __post_init__(self) -> None:
         if self.severity not in SEVERITIES:  # a bug of the section, not an input error
             raise ValueError(f"flag severity {self.severity!r} is none of {', '.join(SEVERITIES)}")
-        if not isinstance(self.subject, tuple) or not all(isinstance(part, str) for part in self.subject):
-            raise TypeError(f"flag subject {self.subject!r} is not a tuple of str")  # a bug as well
+        subject = self.subject
+        if not isinstance(subject, tuple) or not subject or not all(isinstance(part, str) for part in subject):
+            raise TypeError(f"flag subject {subject!r} is not a non-empty tuple of str")  # a bug as well
 
 
 def encode(part: str) -> str:

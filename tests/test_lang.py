@@ -20,8 +20,8 @@ C_LIKE = ("//", ("/*", "*/"))
 PACKAGE = "org.example.app.billing.internal.ledger"
 POSTING_TEST = PACKAGE + ".PostingTest"
 # The built-in Java skip patterns: the simple or a qualified annotation name.
-DISABLED = r"@(?:[\w$]+\.)*Disabled\b"
-IGNORE = r"@(?:[\w$]+\.)*Ignore\b"
+DISABLED = r"@(?:[\w$]+\.)*Disabled(?![\w$.])"
+IGNORE = r"@(?:[\w$]+\.)*Ignore(?![\w$.])"
 
 
 def c_like(*lines: str) -> int:
@@ -423,10 +423,14 @@ class LanguagesTest(unittest.TestCase):
             "    @Ignore": True,
             "    @org.junit.Ignore": True,
             "    @Test @app$util.Disabled": True,
+            "    @Test @Disabled": True,  # at the end of the line
             "    // @Disabled": True,  # comments are not stripped
             "    @DisabledOnOs(MAC)": False,
             "    @org.junit.jupiter.api.condition.DisabledOnOs(MAC)": False,
             "    @IgnoreRest": False,
+            "    @org.example.Disabled.Custom": False,  # the name goes on after Disabled
+            "    @Disabled$Custom": False,
+            "    @Ignore.Custom": False,
             "    Disabled": False,
             "    @Test": False,
         }

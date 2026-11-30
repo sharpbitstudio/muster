@@ -451,14 +451,14 @@ class FlagRecordTest(unittest.TestCase):
     def test_severity_is_weakening_or_info(self):
         self.assertEqual(SEVERITIES, ("weakening", "info"))
         for severity in SEVERITIES:
-            self.assertEqual(flagged("tests", "probe", None, severity=severity).severity, severity)
+            self.assertEqual(flagged("tests", "probe", None, "abc", severity=severity).severity, severity)
         for severity in ("warning", "Info", ""):
             with self.subTest(severity=severity), self.assertRaises(ValueError):
-                flagged("tests", "probe", None, severity=severity)
+                flagged("tests", "probe", None, "abc", severity=severity)
 
-    def test_subject_is_a_tuple_of_str(self):
-        self.assertEqual(Flag("probe", "info", "tests", None, (), "none").subject, ())
-        for subject in ("abc", ["abc"], ("abc", 7), (None,)):
+    def test_subject_is_a_non_empty_tuple_of_str(self):
+        self.assertEqual(Flag("probe", "info", "tests", None, ("abc",), "one").subject, ("abc",))
+        for subject in ("abc", ["abc"], ("abc", 7), (None,), ()):
             with self.subTest(subject=subject), self.assertRaises(TypeError):
                 Flag("probe", "info", "tests", None, subject, "a probe")
 

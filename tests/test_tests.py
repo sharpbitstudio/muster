@@ -359,12 +359,15 @@ class BaselineOptionTest(TestsCase):
 
     def test_bad_values_are_usage_errors(self):
         out_of_range = "a count must be from 0 to 9223372036854775807"
+        hint = "(a file whose name is a number is given as ./{})"
         cases = (
             (["--baseline", ""], "the value is empty"),
             (["--baseline="], "the value is empty"),
             (["--baseline", "base" + chr(0)], "the value has a NUL"),
             (["--baseline", "9" * 19], out_of_range),
-            (["--baseline", "1" * 5000], out_of_range),  # more digits than int() converts
+            (["--baseline", "1" * 20], f"{out_of_range} {hint.format('1' * 20)}"),  # short: repeated
+            (["--baseline", "1" * 21], f"{out_of_range} {hint.format('N')}"),
+            (["--baseline", "1" * 5000], f"{out_of_range} {hint.format('N')}"),  # more digits than int() converts
             (["--baseline", str(2**63)], out_of_range),
         )
         for argv, message in cases:
@@ -372,7 +375,28 @@ class BaselineOptionTest(TestsCase):
                 outcome = self.run_tests(*argv)
                 self.assertEqual((outcome.code, outcome.env["error"]["kind"]), (2, "usage"))
                 self.assertIn(message, outcome.env["error"]["message"])
+                self.assertLess(len(outcome.env["error"]["message"]), 200)
         self.assertEqual(self.run_tests("--baseline", str(2**63 - 1)).code, 0)
+
+    def test_baseline_is_read_after_the_clash_check_and_the_removal(self):
+        base = self.baseline(envelope_doc())
+        read_baseline = tests.read_baseline
+        stale_seen = []
+
+        def reading(value: str) -> tests.Baseline:
+            stale_seen.append(self.json_out.exists())
+            return read_baseline(value)
+
+        with mock.patch("muster.tests.read_baseline", side_effect=reading) as spy:
+            code, _, err = self.main("tests", "--baseline", "base.json", "--json-out", "base.json")
+            self.assertEqual((code, spy.call_count), (2, 0), err)
+            self.assertIn("error: --json-out base.json is --baseline base.json\n", err)
+            self.assertEqual(json.loads(base.read_bytes()), envelope_doc())
+            self.json_out.write_bytes(b"stale\n")
+            code, _, err = self.main("tests", "--baseline", "base.json", "--json-out", str(self.json_out))
+        self.assertEqual((code, stale_seen), (0, [False]), err)
+        env = json.loads(self.json_out.read_bytes().decode("ascii"))
+        self.assertEqual(env["sections"][0]["data"]["baseline"]["executed"], 6)
 
     def test_type_of_the_value(self):
         self.assertEqual(tests.baseline_argument("42"), 42)
@@ -539,6 +563,25 @@ class SkipMarkerTest(TestsCase):
         markers = f"### Skip markers added (2)\n\n- `{ENGINE_TEST}`:2 `@Disabled`\n- `{LEDGER_TEST}`:2 `@Ignore`\n"
         self.assertTrue(outcome.summary.endswith(markers + "\n"), outcome.summary)
         self.assertEqual(outcome.env["base"]["commit"], self.git("merge-base", "main", "HEAD"))
+
+    def test_skip_patterns_of_the_profile(self):
+        languages = (
+            '\n[[language]]\nname = "specs"\nextensions = [".spec"]\nline_comment = "#"\n'
+            "skip_patterns = ['@skip\\b']\n"
+            '\n[[language]]\nname = "java"\n'
+            "skip_patterns = ['@Skipped\\b']\n"
+        )
+        include = 'include = ["**/*.java", "**/*.spec"]\n'
+        self.write("muster.toml", PROFILE.replace(INCLUDE_LINE, include) + languages)
+        spec = f"{TESTS}/flow.spec"
+        self.write(spec, "# a flow\n@skip slow\ncase one\n")
+        self.write(LEDGER_TEST, "class LedgerTest {\n    @Skipped\n    @Disabled\n    void old() {}\n}\n")
+        outcome = self.run_tests("--base", "main")
+        self.assertEqual(outcome.code, 0, outcome.out + outcome.err)
+        found = [(LEDGER_TEST, 2, "    @Skipped"), (LEDGER_TEST, 3, "    @Disabled"), (spec, 2, "@skip slow")]
+        expected = [{"path": path, "line": line, "text": text} for path, line, text in found]
+        self.assertEqual(outcome.data["skip_markers_added"], expected)
+        self.assertEqual(outcome.flag_ids, [f"skip-marker:{path}:{sha1(text)}#1" for path, _, text in found])
 
     def test_two_identical_lines_get_two_ids(self):
         twice = "    @Disabled\n    void a() {}\n    @Disabled\n    void b() {}\n"

@@ -809,6 +809,11 @@ class TrailerValuesTest(GitRepoCase):
         self.run_git(self.repo, "config", "log.showSignature", "true")
         self.assertEqual(trailer_values(self.repo, self.base, "HEAD", "Test-Budget"), ["a table of parser cases"])
 
+    def test_log_output_encoding_of_the_repository_changes_nothing(self):
+        self.commit_message("Add the reader\n\nTest-Budget: covers the reader\nRefs: #12\n")
+        self.run_git(self.repo, "config", "i18n.logOutputEncoding", "UTF-16LE")
+        self.assertEqual(trailer_values(self.repo, self.base, "HEAD", "Test-Budget"), ["covers the reader"])
+
     def test_no_commit_since_the_base(self):
         self.assertEqual(trailer_values(self.repo, self.base, self.base, "Test-Budget"), [])
 

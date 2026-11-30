@@ -641,7 +641,7 @@ class Config:
         return self.get("loc.test_support", [])
 
     @property
-    def budget_ratio(self) -> float:
+    def budget_ratio(self) -> int | float:
         return self.get("loc.budget_ratio", DEFAULT_BUDGET_RATIO)
 
     @property

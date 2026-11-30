@@ -2,7 +2,8 @@
 `tests` looks for.
 
 Built in is only Java, counted by muster.lang.java, with the skip patterns of a disabled JUnit test:
-`@Disabled` and `@Ignore`, by the simple or a qualified name.
+`@Disabled` and `@Ignore`, by the simple or a qualified name that ends there: a name that goes on
+with a dot, a $ or a name character, such as @Disabled.Custom, is another annotation.
 Each [[language]] entry of the profile with a new name adds a language, counted by the generic
 counter, with only its own skip patterns; an entry named after a built-in language adds extensions
 and skip patterns after the built-in ones and keeps its counter: no entry removes a built-in pattern.
@@ -54,7 +55,8 @@ BUILT_IN: dict[str, Language] = {
         (".java",),
         JAVA_LINE_COMMENT,
         JAVA_BLOCK_COMMENT,
-        (r"@(?:[\w$]+\.)*Disabled\b", r"@(?:[\w$]+\.)*Ignore\b"),  # the simple or a qualified name
+        # The simple or a qualified name, ended: no name character, $ or . may follow it.
+        (r"@(?:[\w$]+\.)*Disabled(?![\w$.])", r"@(?:[\w$]+\.)*Ignore(?![\w$.])"),
         java_loc,
     ),
 }

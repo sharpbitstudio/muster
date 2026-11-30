@@ -352,6 +352,18 @@ class ArgumentScanTest(CliCase):
         self.assertEqual(self.run_main("version", "--json-out", "-1")[0], 0)
         self.assertEqual(self.read_json(self.work / "-1"), version_envelope())
 
+    def test_value_rule_follows_the_running_argparse(self):
+        words = ("-1", "-1.5", "-.5", "-1e5", "-1_000", "-1-baseline.json", "-.5x", "-x", "-", "--json-out", "-1 x")
+        for word in words:
+            with self.subTest(word=word):
+                parser = argparse.ArgumentParser(exit_on_error=False)
+                parser.add_argument("--json-out")
+                try:
+                    taken = parser.parse_known_args(["--json-out", word])[0].json_out == word
+                except argparse.ArgumentError:  # the word is an option: --json-out has no value
+                    taken = False
+                self.assertEqual(cli._is_value(word), taken)
+
     def test_nothing_after_the_option_terminator_counts(self):
         code, out, _ = self.run_main("version", "--", "--json-out=ignored.json", "--format=json")
         self.assertEqual(code, 2)
@@ -1263,6 +1275,16 @@ class BaselineSpellingTest(CliCase):
         count.write_bytes(self.BASELINE)  # a count names no file: the envelope goes there
         code, _, _ = self.run_main("--repo", str(self.repo), "tests", "--bogus", "--baseline=123", "--json-out", "123")
         self.assertEqual((code, self.read_json(count)["exit_code"]), (2, 2))
+
+    def test_baseline_that_looks_like_a_negative_number_after_an_argument_error(self):
+        name = "-1-baseline.json"
+        (self.work / name).write_bytes(self.BASELINE)
+        argv = ["--repo", str(self.repo), "tests", "--baseline", name, f"--json-out={name}", "--bogus"]
+        code, _, err = self.run_main(*argv)
+        self.assertEqual(code, 2, err)
+        if sys.version_info >= (3, 14):  # argparse takes the word as the baseline: the envelope may not go there
+            self.assertIn(f"error: --json-out {name} is --baseline {name}\n", err)
+            self.assertEqual((self.work / name).read_bytes(), self.BASELINE)
 
 
 if __name__ == "__main__":
