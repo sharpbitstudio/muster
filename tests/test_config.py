@@ -337,6 +337,16 @@ class EnumTest(ValidateCase):
         message = self.error(doc("check.sections", ["policy", "lint"]))
         self.assertTrue(message.startswith("check.sections[1]: must be one of policy, coverage,"), message)
 
+    def test_section_list_is_not_empty_and_names_each_section_once(self):
+        cases = [
+            ([], "check.sections: must not be empty"),
+            (["loc", "policy", "loc"], 'check.sections: lists "loc" more than once'),
+        ]
+        for value, message in cases:
+            with self.subTest(value=value):
+                self.assertEqual(self.error(doc("check.sections", value)), message)
+        validate(doc("check.sections", ["mutation"]))
+
 
 class RangeTest(ValidateCase):
     def test_fraction_bounds_accepted(self):

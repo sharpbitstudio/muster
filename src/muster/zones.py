@@ -10,7 +10,7 @@ per line); `#` starts a comment.
 Every source file must be in exactly one zone or in a standard package; every glob and every
 alternative must match a file; a standard glob must match a file that is not critical (critical
 wins); a valid exemption names one critical source file and ends neither in the past nor more than
-exemption_max_days ahead (UTC).
+exemption_max_days ahead (UTC). grammar() checks the line shapes alone, without the tree.
 
 The lines come from gitio.records(): only a line feed ends a line. Lines are trimmed of the
 characters up to U+0020 at both ends, and the regular expressions are ASCII-only.
@@ -19,6 +19,7 @@ characters up to U+0020 at both ends, and the regular expressions are ASCII-only
 from __future__ import annotations
 
 import re
+from collections.abc import Iterator
 from dataclasses import dataclass, field
 from datetime import date, timedelta
 
@@ -209,6 +210,23 @@ def parse_date(text: str) -> date | None:
         return None
 
 
+def _header_zone(trimmed: str) -> str | None:
+    """The zone `Z<n>` that the trimmed line opens when it is a well-formed zone header."""
+    header = HEADER.match(trimmed)
+    number = zone_number(header.group(1)) if header else None
+    return None if number is None else f"Z{number}"
+
+
+def zone_names(critical_lines: list[str]) -> list[str]:
+    """The zones that the well-formed headers of the critical file open, in file order, each once."""
+    zones: dict[str, None] = {}
+    for raw in critical_lines:
+        zone = _header_zone(trim(raw))
+        if zone is not None:
+            zones.setdefault(zone)
+    return list(zones)
+
+
 def _globs(names: Names, critical: bool, lines: list[str], seen: set[str], violations: list[str]) -> list[Glob]:
     """The well-formed glob alternatives of `lines`; format violations go to `violations`."""
     file = names.critical if critical else names.standard
@@ -218,10 +236,9 @@ def _globs(names: Names, critical: bool, lines: list[str], seen: set[str], viola
     for raw in lines:
         if critical:
             trimmed = trim(raw)
-            header = HEADER.match(trimmed)
-            number = zone_number(header.group(1)) if header else None
-            if number is not None:
-                zone = f"Z{number}"
+            header_zone = _header_zone(trimmed)
+            if header_zone is not None:
+                zone = header_zone
                 if zone in opened:
                     # A second header would silently merge its globs into the zone of the first.
                     violations.append(repeated_header(names, trimmed))
@@ -261,6 +278,45 @@ def _globs(names: Names, critical: bool, lines: list[str], seen: set[str], viola
     return globs
 
 
+def _exemption_rows(names: Names, lines: list[str]) -> Iterator[tuple[str, str, date | None, str | None]]:
+    """Each entry of the exemption lines in file order, as (path relative to the base, date text,
+    date, the broken line-shape rule or None); blank lines and comments are skipped. A malformed
+    entry has an empty path, and a repeated path is a duplicate whatever its first entry was. When
+    the rule is None the date is a real one; the tree and the calendar are not checked."""
+    seen: set[str] = set()
+    for raw in lines:
+        line = trim(raw)
+        if not line or line.startswith("#"):
+            continue
+        fields = line.split("|")
+        if len(fields) != 3 or any(not trim(item) for item in fields):
+            yield "", "", None, malformed_exemption(names, line)
+            continue
+        path = trim(fields[0])
+        text = trim(fields[2])
+        until = parse_date(text)
+        if path in seen:
+            yield path, text, until, f"{names.exemptions}: duplicate entry for '{path}'"
+        elif GLOB_CHARACTER.fullmatch(path):
+            yield path, text, until, f"{names.exemptions}: '{path}' must name one source file, without globs"
+        elif until is None:
+            yield path, text, until, f"{names.exemptions}: '{path}' has an invalid date '{text}' (YYYY-MM-DD)"
+        else:
+            yield path, text, until, None
+        seen.add(path)
+
+
+def exemption_entries(lines: list[str], base: str) -> dict[str, date]:
+    """The exemptions by their shape alone: repository-relative path -> last valid day of every
+    entry that grammar() does not report, in file order. Neither the tree nor the date is checked."""
+    prefix = base_prefix(base)
+    return {
+        prefix + path: until
+        for path, _, until, problem in _exemption_rows(Names("", ""), lines)
+        if problem is None and until is not None
+    }
+
+
 def _exemptions(
     names: Names,
     lines: list[str],
@@ -277,24 +333,9 @@ def _exemptions(
     except OverflowError:
         latest = date.max
     valid: dict[str, date] = {}
-    seen: set[str] = set()
-    for raw in lines:
-        line = trim(raw)
-        if not line or line.startswith("#"):
-            continue
-        fields = line.split("|")
-        if len(fields) != 3 or any(not trim(item) for item in fields):
-            violations.append(malformed_exemption(names, line))
-            continue
-        path = trim(fields[0])
-        text = trim(fields[2])
-        until = parse_date(text)
-        if path in seen:
-            violations.append(f"{names.exemptions}: duplicate entry for '{path}'")
-        elif GLOB_CHARACTER.fullmatch(path):
-            violations.append(f"{names.exemptions}: '{path}' must name one source file, without globs")
-        elif until is None:
-            violations.append(f"{names.exemptions}: '{path}' has an invalid date '{text}' (YYYY-MM-DD)")
+    for path, text, until, problem in _exemption_rows(names, lines):
+        if problem is not None:
+            violations.append(problem)
         elif path not in files:
             violations.append(f"{names.exemptions}: '{path}' is not a source file")
         elif path not in critical_files:
@@ -307,7 +348,6 @@ def _exemptions(
             )
         else:
             valid[path] = until
-        seen.add(path)
     return valid
 
 
@@ -426,22 +466,35 @@ def target_files(lines: list[str], base: str) -> list[str]:
     return [path for _, path in _target_entries(lines, base)]
 
 
+def _target_rows(name: str, lines: list[str], base: str) -> Iterator[tuple[str, str, str | None]]:
+    """Each entry of the allowlist of mutation targets in file order, as (trimmed line,
+    repository-relative path, the broken line-shape rule or None); a list without entries ends with
+    one row ("", "", its rule). The tree is not checked."""
+    entries = _target_entries(lines, base)
+    seen: set[str] = set()
+    for line, path in entries:
+        if not _target_shape(line):
+            yield line, path, malformed_target(name, line)
+        elif line in seen:
+            yield line, path, f"{name}: duplicate entry '{line}'"
+        else:
+            seen.add(line)
+            yield line, path, None
+    if not entries:
+        # An empty target list must never reach a mutation tool: it could fall back to a project-wide default.
+        yield "", "", f"{name}: lists no file - it must list at least one file"
+
+
 def target_violations(lines: list[str], base: str, targets: Targets) -> list[str]:
     """The broken rules of the allowlist of mutation targets, in line order; empty when it is valid.
     Each entry is one source file, relative to the base, with its own test in the same folder
     (relative to its source root) under one of the test roots."""
     name = targets.name
-    entries = _target_entries(lines, base)
     violations: list[str] = []
-    seen: set[str] = set()
-    for line, path in entries:
-        if not _target_shape(line):
-            violations.append(malformed_target(name, line))
+    for line, path, problem in _target_rows(name, lines, base):
+        if problem is not None:
+            violations.append(problem)
             continue
-        if line in seen:
-            violations.append(f"{name}: duplicate entry '{line}'")
-            continue
-        seen.add(line)
         if path not in targets.sources:
             # The walked set, not an existence check: a case-insensitive file system would accept a
             # path that a case-sensitive one does not have.
@@ -463,7 +516,27 @@ def target_violations(lines: list[str], base: str, targets: Targets) -> list[str
         ):
             folders = " or ".join(targets.test_roots) or "no folder ([source].tests is not set)"
             violations.append(f"{name}: '{line}' has no own unit test '{test_path}' in {folders}")
-    if not entries:
-        # An empty target list must never reach a mutation tool: it could fall back to a project-wide default.
-        violations.append(f"{name}: lists no file - it must list at least one file")
+    return violations
+
+
+def grammar(
+    critical: list[str],
+    standard: list[str],
+    exemptions: list[str],
+    targets: list[str] | None,
+    *,
+    names: Names,
+    target_name: str = "",
+) -> list[str]:
+    """The broken line-shape rules of the policy files, in the order and with the messages of
+    classify() and target_violations(): the zone headers and globs, the exemption entries, and the
+    entries of the allowlist of mutation targets (None when the profile names none). Nothing that
+    needs the source tree, a date or a limit is checked."""
+    violations: list[str] = []
+    seen: set[str] = set()
+    _globs(names, True, critical, seen, violations)
+    _globs(names, False, standard, seen, violations)
+    violations += [problem for _, _, _, problem in _exemption_rows(names, exemptions) if problem is not None]
+    if targets is not None:
+        violations += [problem for _, _, problem in _target_rows(target_name, targets, "") if problem is not None]
     return violations

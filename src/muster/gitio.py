@@ -1,6 +1,8 @@
 """Git helpers: running git, finding the repository and the merge base, reading git output, and
 the changes since a base: the added lines of a diff, the added and deleted line counts of each file,
-the untracked files and the line count of a file; and the values of a commit trailer since a base."""
+the untracked files, the renamed files and the line count of a file; the values of a commit trailer
+since a base; and the files of a commit: the bytes of one file, the object ids of the files under
+folders, and the object ids that work-tree files would get."""
 
 from __future__ import annotations
 
@@ -162,11 +164,26 @@ def ref_problem(ref: str) -> str | None:
 _PATHSPEC_VARIABLES = ("GIT_GLOB_PATHSPECS", "GIT_NOGLOB_PATHSPECS", "GIT_ICASE_PATHSPECS")
 
 
+def _literal_env() -> dict[str, str]:
+    return {key: value for key, value in os.environ.items() if key not in _PATHSPEC_VARIABLES}
+
+
 def _literal_git(repo: Path, *args: str) -> str:
     """git with every pathspec literal, whatever pathspec variables the environment carries: the
     option --literal-pathspecs, and the other pathspec variables left out of git's environment."""
-    env = {key: value for key, value in os.environ.items() if key not in _PATHSPEC_VARIABLES}
-    return git(repo, "--literal-pathspecs", *args, env=env)
+    return git(repo, "--literal-pathspecs", *args, env=_literal_env())
+
+
+def _literal_git_bytes(repo: Path, *args: str, stdin: bytes | None = None) -> bytes:
+    """git as _literal_git() runs it, with `stdin` as its input, and its output as bytes, never
+    decoded. A failure raises ReportError as git() does."""
+    proc = subprocess.run(
+        ["git", "--literal-pathspecs", *args], cwd=repo, input=stdin, capture_output=True, env=_literal_env()
+    )
+    if proc.returncode != 0:
+        err = proc.stderr.decode("utf-8", "replace").strip().splitlines()
+        raise ReportError(f"git {' '.join(args[:3])} failed: {err[-1] if err else proc.returncode}")
+    return proc.stdout
 
 
 def diff_since(repo: Path, commit: str, folders: list[str]) -> str:
@@ -300,3 +317,132 @@ def trailer_values(repo: Path, base: str, head: str, key: str) -> list[str]:
     for record in commits:
         values += [value for value in (line.strip() for line in record.split("\n")) if value]
     return values
+
+
+# The modes of a regular file in a tree: a plain and an executable one.
+_REGULAR_MODES = (b"100644", b"100755")
+# A record of `git ls-tree -z`: mode, type, object id, then a path that is not empty.
+_TREE_RECORD = re.compile(rb"([0-7]{6}) ([a-z]+) ([0-9a-f]+)\t(.+)", re.S)
+
+
+def _tree_entries(out: bytes) -> list[tuple[bytes, bytes, bytes]]:
+    """(mode, object id, path) of every record of `git ls-tree -z`; a record of another shape
+    raises ReportError."""
+    entries: list[tuple[bytes, bytes, bytes]] = []
+    for record in out.split(b"\0"):
+        if record:
+            match = _TREE_RECORD.fullmatch(record)
+            if match is None:
+                raise ReportError(f"git ls-tree gave an unexpected record: {record!r}")
+            mode, _, oid, path = match.groups()
+            entries.append((mode, oid, path))
+    return entries
+
+
+def blob_at(repo: Path, commit: str, path: str) -> bytes | None:
+    """The content of the regular file `path` at `commit` as git stores it, or None when the commit
+    has no entry of exactly that path (an entry under a folder of another spelling is none). `path`
+    is relative to `repo`, which may be a subfolder of the work tree, and a literal pathspec. A
+    link, a folder or a submodule at `path` raises ReportError."""
+    try:
+        listed = _literal_git_bytes(repo, "ls-tree", "-z", commit, "--", path)
+    except OSError as exc:
+        raise ReportError(f"git ls-tree could not run: {exc.strerror or exc}") from exc
+    wanted = path.encode("utf-8")
+    found = [(mode, oid) for mode, oid, name in _tree_entries(listed) if name == wanted]
+    if not found:
+        return None
+    mode, oid = found[0]
+    if mode not in _REGULAR_MODES:
+        raise ReportError(f"{path} is not a regular file at the merge base")
+    try:
+        return _literal_git_bytes(repo, "cat-file", "blob", oid.decode("ascii"))
+    except OSError as exc:
+        raise ReportError(f"git cat-file could not run: {exc.strerror or exc}") from exc
+
+
+def tree_files(repo: Path, commit: str, folders: list[str]) -> dict[str, str]:
+    """Path -> object id of every regular file under `folders` at `commit`, relative to `repo`, which
+    may be a subfolder of the work tree; links and submodules are left out. Every folder is a
+    literal pathspec. Without folders there are none, and git does not run."""
+    if not folders:
+        return {}
+    try:
+        listed = _literal_git_bytes(repo, "ls-tree", "-r", "-z", commit, "--", *folders)
+    except OSError as exc:
+        raise ReportError(f"git ls-tree could not run: {exc.strerror or exc}") from exc
+    return {
+        path.decode("utf-8", "replace"): oid.decode("ascii")
+        for mode, oid, path in _tree_entries(listed)
+        if mode in _REGULAR_MODES
+    }
+
+
+# The status of a `git diff --name-status` record with two paths (a rename or a copy, with its
+# similarity) and with one path.
+_TWO_PATHS = re.compile(r"[RC][0-9]{1,3}")
+_ONE_PATH = re.compile(r"[ADMTUX]")
+
+
+def renames_since(repo: Path, commit: str, folders: list[str]) -> dict[str, str]:
+    """New path -> old path of every file that git takes as renamed from `commit` to the work tree
+    under `folders` (at least 50 % similar; a copy is no rename), run in `repo` with paths relative
+    to it (`--relative`). Every folder is a literal pathspec. A record that is not a status with its
+    paths raises ReportError. Without folders there are none, and git does not run."""
+    if not folders:
+        return {}
+    try:
+        out = _literal_git(
+            repo, "-c", "diff.renames=true", "-c", "core.quotePath=false", "diff", "--name-status", "-z", "-M50%",
+            "-l1000", "--no-ext-diff", "--relative", commit, "--", *folders,
+        )  # fmt: skip
+    except OSError as exc:
+        raise ReportError(f"git diff could not run: {exc.strerror or exc}") from exc
+    fields = out.split("\0")
+    if fields[-1] == "":
+        fields.pop()  # the terminator of the last record
+    renames: dict[str, str] = {}
+    i = 0
+    while i < len(fields):
+        status = fields[i]
+        count = 2 if _TWO_PATHS.fullmatch(status) else 1 if _ONE_PATH.fullmatch(status) else 0
+        paths = fields[i + 1 : i + 1 + count]
+        if count == 0 or len(paths) < count or "" in paths:
+            record = "\0".join(fields[i : i + 1 + count])
+            raise ReportError(f"git diff --name-status gave an unexpected record: {record!r}")
+        if status.startswith("R"):
+            renames[paths[1]] = paths[0]
+        i += 1 + count
+    return renames
+
+
+def _c_quote(path: str) -> bytes:
+    """`path` as one line that git reads back whole: in double quotes, its UTF-8 bytes with `\\`,
+    `"` and every byte below 0x20 or equal to 0x7f as a three-digit octal escape."""
+    out = bytearray(b'"')
+    for byte in path.encode("utf-8"):
+        out += b"\\%03o" % byte if byte < 0x20 or byte == 0x7F or byte in b'\\"' else bytes((byte,))
+    return bytes(out + b'"')
+
+
+def blob_ids(repo: Path, paths: list[str]) -> dict[str, str]:
+    """Path -> the object id git would store for the work-tree file `path`, relative to `repo`,
+    which may be a subfolder of the work tree: `git hash-object --stdin-paths` with the checkout
+    filters, so a CRLF copy of an LF file under `text=auto` gets the id of the LF blob. git reads
+    those paths from the top of the work tree, so it runs there, each path behind the prefix of
+    `repo`. One id per path, in order; another count raises ReportError. Without paths there are
+    none, and git does not run."""
+    if not paths:
+        return {}
+    try:
+        prefix = _literal_git_bytes(repo, "rev-parse", "--show-prefix").decode("utf-8", "replace")
+        prefix = prefix.removesuffix("\n")
+        top = repo.joinpath(*[".."] * prefix.count("/"))
+        lines = b"".join(_c_quote(prefix + path) + b"\n" for path in paths)
+        out = _literal_git_bytes(top, "hash-object", "--stdin-paths", stdin=lines).decode("ascii", "replace")
+    except OSError as exc:
+        raise ReportError(f"git hash-object could not run: {exc.strerror or exc}") from exc
+    ids = records(out)
+    if len(ids) != len(paths):
+        raise ReportError(f"git hash-object gave {len(ids)} object ids for {len(paths)} paths")
+    return dict(zip(paths, ids))

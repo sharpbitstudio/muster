@@ -241,7 +241,9 @@ def regex(key: str, value: Any) -> None:
         raise ConfigError(f"{key}: not a valid regular expression: {exc}") from None
 
 
-def array(item: Check, *, non_empty: bool = False, length: int | None = None, what: str = "an array") -> Check:
+def array(
+    item: Check, *, non_empty: bool = False, unique: bool = False, length: int | None = None, what: str = "an array"
+) -> Check:
     def check(key: str, value: Any) -> None:
         _expect(key, value, isinstance(value, list), what)
         if non_empty and not value:
@@ -250,6 +252,8 @@ def array(item: Check, *, non_empty: bool = False, length: int | None = None, wh
             raise ConfigError(f"{key}: must have {length} items, got {len(value)}")
         for i, entry in enumerate(value):
             item(f"{key}[{i}]", entry)
+            if unique and entry in value[:i]:
+                raise ConfigError(f"{key}: lists {json.dumps(entry)} more than once")
 
     return check
 
@@ -369,7 +373,7 @@ SCHEMA: dict[str, Check] = {
         required=("name",),
     ),
     "output": table({"dir": _PATH}),
-    "check": table({"sections": array(string(choices=SECTIONS))}),
+    "check": table({"sections": array(string(choices=SECTIONS), non_empty=True, unique=True)}),
 }
 
 
