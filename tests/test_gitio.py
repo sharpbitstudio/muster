@@ -17,6 +17,8 @@ from unittest import mock
 from muster.gitio import (
     added_lines,
     binary_counts_since,
+    blob_at,
+    blob_ids,
     count_file_lines,
     diff_since,
     find_repo_root,
@@ -26,7 +28,9 @@ from muster.gitio import (
     parse_diff,
     records,
     ref_problem,
+    renames_since,
     trailer_values,
+    tree_files,
     unquote_git_path,
     untracked_under,
 )
@@ -528,6 +532,17 @@ class NoFoldersTest(GitRepoCase):
             self.assertEqual(numstat_since(self.root, "HEAD", []), [])
         run.assert_not_called()
 
+    def test_tree_readers_are_empty(self):
+        calls = {
+            "tree_files": lambda: tree_files(self.root, "HEAD", []),
+            "renames_since": lambda: renames_since(self.root, "HEAD", []),
+            "blob_ids": lambda: blob_ids(self.root, []),
+        }
+        for name, call in calls.items():
+            with self.subTest(helper=name), mock.patch("muster.gitio.subprocess.run") as run:
+                self.assertEqual(call(), {})
+                run.assert_not_called()
+
 
 class UntrackedUnderTest(ChangesRepoCase):
     def setUp(self):
@@ -840,7 +855,225 @@ class TrailerValuesTest(GitRepoCase):
         self.assertEqual(values, ["covers the %(trailers:key=Test-Budget,valueonly,unfold) reader"])
 
 
+LINK = "src/main/java/org/example/app/auth/TokenLink.java"
+VENDOR = "src/main/java/org/example/app/vendor"
+
+
+def lines_of(word: str) -> str:
+    """Ten lines that no other word shares."""
+    return "".join(f"{word} line {number}\n" for number in range(1, 11))
+
+
+class TreeRepoCase(ChangesRepoCase):
+    """A repository whose commits may also hold link and submodule entries."""
+
+    def setUp(self):
+        super().setUp()
+        self.repo = self.make_repo()
+
+    def add_entry(self, mode: str, oid: str, path: str):
+        """Stage an entry of `mode` without the work tree: no symbolic link or submodule is made."""
+        self.run_git(self.repo, "update-index", "--add", "--cacheinfo", f"{mode},{oid},{path}")
+
+    def object_id(self, revision: str) -> str:
+        return self.run_git(self.repo, "rev-parse", revision)
+
+
+class BlobAtTest(TreeRepoCase):
+    ENGINE_BYTES = b"one\r\ntwo \xff\xfe\n"
+    TOKEN_BYTES = b"#!/bin/sh\nexit 0\n"
+
+    def setUp(self):
+        super().setUp()
+        for path, data in ((ENGINE, self.ENGINE_BYTES), (TOKEN, self.TOKEN_BYTES)):
+            (self.repo / path).parent.mkdir(parents=True, exist_ok=True)
+            (self.repo / path).write_bytes(data)
+        self.run_git(self.repo, "add", "-A")
+        self.run_git(self.repo, "update-index", "--chmod=+x", TOKEN)
+        self.base = self.commit(self.repo, "base")
+
+    def test_regular_and_executable_files_as_stored(self):
+        self.assertTrue(self.run_git(self.repo, "ls-tree", self.base, "--", TOKEN).startswith("100755 "))
+        self.assertEqual(blob_at(self.repo, self.base, ENGINE), self.ENGINE_BYTES)
+        self.assertEqual(blob_at(self.repo, self.base, TOKEN), self.TOKEN_BYTES)
+
+    def test_absent_path_or_a_folder_of_another_spelling(self):
+        for path in (KEY_PARSER, ENGINE.replace("/billing/", "/Billing/")):
+            with self.subTest(path=path):
+                self.assertIsNone(blob_at(self.repo, self.base, path))
+
+    def test_link_folder_and_submodule_are_report_errors(self):
+        self.add_entry("120000", self.object_id(f"{self.base}:{ENGINE}"), LINK)
+        self.add_entry("160000", self.base, VENDOR)
+        head = self.commit(self.repo, "entries")
+        for path in (LINK, VENDOR, ENGINE.rpartition("/")[0]):
+            with self.subTest(path=path), self.assertRaises(ReportError) as caught:
+                blob_at(self.repo, head, path)
+            self.assertEqual(str(caught.exception), f"{path} is not a regular file at the merge base")
+
+    def test_unknown_commit_is_a_report_error(self):
+        for commit in ("no-such-branch", "1" * 40):
+            with self.subTest(commit=commit), self.assertRaises(ReportError):
+                blob_at(self.repo, commit, ENGINE)
+
+    def test_unexpected_tree_record_is_a_report_error(self):
+        for out in (b"100644 blob\t" + ENGINE.encode() + b"\0", b"100644 blob 12ab\t\0", b"10064 blob 12ab\tOne.java\0"):
+            with self.subTest(out=out), mock.patch("muster.gitio._literal_git_bytes", return_value=out):
+                with self.assertRaises(ReportError) as caught:
+                    blob_at(self.repo, self.base, ENGINE)
+                self.assertTrue(str(caught.exception).startswith("git ls-tree gave an unexpected record: "))
+
+    def test_path_relative_to_a_subfolder(self):
+        self.write(self.repo / "app", ENGINE, "inner\n")
+        head = self.commit_all(self.repo, "inner")
+        self.assertEqual(blob_at(self.repo / "app", head, ENGINE), b"inner\n")
+        self.assertEqual(blob_at(self.repo, head, ENGINE), self.ENGINE_BYTES)
+        self.assertIsNone(blob_at(self.repo / "app", head, TOKEN))
+
+
+class TreeFilesTest(TreeRepoCase):
+    def test_regular_files_under_the_folders_relative_to_a_subfolder(self):
+        first = self.commit(self.repo, "first")
+        app = self.repo / "app"
+        for path in (ENGINE, TOKEN, TOKEN_CHECK, "docs/notes.txt"):
+            self.write(app, path, f"{path}\n")
+        self.write(self.repo, DISPATCHER, "outside the subfolder\n")
+        self.run_git(self.repo, "add", "-A")
+        self.run_git(self.repo, "update-index", "--chmod=+x", f"app/{TOKEN}")
+        self.add_entry("120000", self.object_id(f":app/{ENGINE}"), f"app/{LINK}")
+        self.add_entry("160000", first, f"app/{VENDOR}")
+        head = self.commit(self.repo, "files")
+        expected = {path: self.object_id(f"{head}:app/{path}") for path in (ENGINE, TOKEN, TOKEN_CHECK)}
+        self.assertEqual(tree_files(app, head, ["src/main/java", "src/test/java"]), expected)
+
+    def test_glob_characters_in_folder_match_literally(self):
+        for path in (GLOB_FOLDER_FILE, *GLOB_SIBLINGS):
+            self.write(self.repo, path, "one\n")
+        head = self.commit_all(self.repo, "base")
+        self.assertEqual(list(tree_files(self.repo, head, [GLOB_FOLDER])), [GLOB_FOLDER_FILE])
+
+
+class RenamesSinceTest(TreeRepoCase):
+    def test_moved_edited_and_rewritten_files(self):
+        moved = ENGINE.replace("Engine", "Kernel")
+        edited = TOKEN.replace("Token", "Session")
+        rewritten = KEY_PARSER.replace("KeyParser", "KeyReader")
+        for path in (ENGINE, TOKEN, KEY_PARSER):
+            self.write(self.repo, path, lines_of(path))
+        base = self.commit_all(self.repo, "base")
+        for old, new in ((ENGINE, moved), (TOKEN, edited), (KEY_PARSER, rewritten)):
+            self.run_git(self.repo, "mv", old, new)
+        self.write(self.repo, edited, lines_of(TOKEN).replace("line 5\n", "line five\n"))
+        self.write(self.repo, rewritten, lines_of("rewritten"))
+        self.assertEqual(renames_since(self.repo, base, ["src/main/java"]), {moved: ENGINE, edited: TOKEN})
+
+    def test_copy_is_not_a_rename(self):
+        self.run_git(self.repo, "config", "--local", "diff.renames", "copies")
+        self.write(self.repo, TOKEN, lines_of("token"))
+        base = self.commit_all(self.repo, "base")
+        self.write(self.repo, KEY_PARSER, lines_of("token"))
+        self.run_git(self.repo, "add", "-A")
+        self.assertEqual(renames_since(self.repo, base, ["src/main/java"]), {})
+        out = "C075\0app/One.java\0app/Two.java\0R100\0app/Old.java\0app/New.java\0M\0app/Six.java\0D\0app/Ten.java\0"
+        with mock.patch("muster.gitio._literal_git", return_value=out):
+            self.assertEqual(renames_since(self.repo, base, ["app"]), {"app/New.java": "app/Old.java"})
+
+    def test_names_with_a_space_a_tab_and_non_ascii_characters(self):
+        folder = "src/main/java/org/example/app/codec/"
+        moves = {
+            folder + "Key Parser.java": folder + "Key Reader.java",
+            folder + "Key" + chr(0x00E9) + ".java": folder + "Key" + chr(0x4E2D) + ".java",
+        }
+        tabbed_old, tabbed_new = folder + "Signer.java", folder + "Sign" + chr(9) + "er.java"
+        for path in (*moves, tabbed_old):
+            self.write(self.repo, path, lines_of(path))
+        base = self.commit_all(self.repo, "base")
+        for old, new in moves.items():
+            self.run_git(self.repo, "mv", "--", old, new)
+        expected = {new: old for old, new in moves.items()}
+        self.assertEqual(renames_since(self.repo, base, ["src/main/java"]), expected)
+        try:
+            (self.repo / tabbed_old).rename(self.repo / tabbed_new)
+        except OSError:
+            self.skipTest("the file system takes no tab in a file name")
+        self.run_git(self.repo, "add", "-A")
+        self.assertEqual(renames_since(self.repo, base, ["src/main/java"]), {**expected, tabbed_new: tabbed_old})
+
+    def test_paths_relative_to_a_subfolder(self):
+        app = self.repo / "app"
+        self.write(app, ENGINE, lines_of("engine"))
+        self.write(self.repo, DISPATCHER, lines_of("dispatcher"))
+        base = self.commit_all(self.repo, "base")
+        moved = ENGINE.replace("Engine", "Kernel")
+        self.run_git(self.repo, "mv", f"app/{ENGINE}", f"app/{moved}")
+        self.run_git(self.repo, "mv", DISPATCHER, DISPATCHER.replace("Dispatcher", "Router"))
+        self.assertEqual(renames_since(app, base, ["src/main/java"]), {moved: ENGINE})
+
+    def test_unexpected_record_is_a_report_error(self):
+        malformed = (
+            "Q\0app/One.java\0", f"R{100}\0app/One.java\0", "R\0app/One.java\0app/Two.java\0",
+            "R1000\0app/One.java\0app/Two.java\0", "M\0", "M\0\0", "MM\0app/One.java\0",
+        )  # fmt: skip
+        for out in malformed:
+            with self.subTest(out=out), mock.patch("muster.gitio._literal_git", return_value=out):
+                with self.assertRaises(ReportError) as caught:
+                    renames_since(self.repo, "HEAD", ["app"])
+                self.assertTrue(str(caught.exception).startswith("git diff --name-status gave an unexpected record: "))
+
+
+class BlobIdsTest(TreeRepoCase):
+    def test_untracked_copy_gets_the_id_of_the_committed_file(self):
+        self.write(self.repo, ENGINE, "one\ntwo\n")
+        base = self.commit_all(self.repo, "base")
+        self.write(self.repo, KEY_PARSER, "one\ntwo\n")
+        self.assertEqual(blob_ids(self.repo, [KEY_PARSER]), {KEY_PARSER: self.object_id(f"{base}:{ENGINE}")})
+
+    def test_crlf_copy_under_text_auto_from_a_subfolder(self):
+        app = self.repo / "app"
+        self.write(self.repo, ".gitattributes", "* text=auto\n")
+        self.write(app, ENGINE, "one\ntwo\n")
+        base = self.commit_all(self.repo, "base")
+        self.write(app, KEY_PARSER, "one\r\ntwo\r\n")
+        self.write(app, TOKEN, "one\ntwo\n")
+        expected = self.object_id(f"{base}:app/{ENGINE}")
+        self.assertEqual(blob_ids(app, [KEY_PARSER, TOKEN]), {KEY_PARSER: expected, TOKEN: expected})
+
+    def test_names_with_a_space_a_quote_and_line_breaks(self):
+        self.write(self.repo, ENGINE, "same\n")
+        base = self.commit_all(self.repo, "base")
+        names = []
+        # A quote, a line feed and a carriage return are no file name characters on Windows.
+        for name in ("Key Parser.java", '"Quoted.java', "Line" + chr(10) + "Feed.java", "Carriage" + chr(13) + ".java"):
+            try:
+                self.write(self.repo, name, "same\n")
+            except OSError:
+                continue
+            names.append(name)
+        self.assertIn("Key Parser.java", names)
+        expected = self.object_id(f"{base}:{ENGINE}")
+        self.assertEqual(blob_ids(self.repo, names), dict.fromkeys(names, expected))
+
+    def test_count_of_object_ids_must_match(self):
+        with mock.patch("muster.gitio._literal_git_bytes", side_effect=[b"\n", b"1234abcd\n"]):
+            with self.assertRaises(ReportError):
+                blob_ids(self.repo, ["One.java", "Two.java"])
+
+
 class GitNotRunnableTest(GitRepoCase):
+    def test_tree_readers_give_the_reason_of_the_os_error(self):
+        calls = [
+            ("git ls-tree", lambda: blob_at(self.root, "HEAD", ENGINE)),
+            ("git ls-tree", lambda: tree_files(self.root, "HEAD", ["src/main/java"])),
+            ("git diff", lambda: renames_since(self.root, "HEAD", ["src/main/java"])),
+            ("git hash-object", lambda: blob_ids(self.root, [ENGINE])),
+        ]
+        error = FileNotFoundError(2, "synthetic reason")
+        for name, call in calls:
+            with self.subTest(helper=name), mock.patch("muster.gitio.subprocess.run", side_effect=error):
+                with self.assertRaises(ReportError) as caught:
+                    call()
+                self.assertEqual(str(caught.exception), f"{name} could not run: synthetic reason")
+
     def test_os_error_becomes_report_error(self):
         calls = {
             "diff_since": lambda: diff_since(self.root, "HEAD", ["src/main/java"]),

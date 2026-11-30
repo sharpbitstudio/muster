@@ -14,12 +14,15 @@ from muster.zones import (
     Names,
     Targets,
     classify,
+    exemption_entries,
     expand,
     glob_error,
+    grammar,
     parse_date,
     target_files,
     target_violations,
     trim,
+    zone_names,
     zone_sort_key,
 )
 
@@ -722,6 +725,198 @@ class TargetFilesTest(unittest.TestCase):
 
     def test_no_entry(self):
         self.assertEqual(target_files(["# nothing yet", ""], BASE), [])
+
+
+# The files and tests a full check of GRAMMAR_POLICY sees (relative to the base); SettleIntegration's
+# own test matches the forbidden glob of targets_check().
+GRAMMAR_FILES = ("billing/Engine.java", "billing/Ledger.java", "billing/SettleIntegration.java", "auth/Token.java")
+GRAMMAR_TESTS = ("billing/EngineTest.java", "billing/SettleIntegrationTest.java")
+GRAMMAR_POLICY = {
+    "critical": zoned("billing/**"),
+    "standard": ["auth/*"],
+    "exemptions": ["billing/Engine.java | rename only | 2026-05-20"],
+    "targets": ["billing/Engine.java"],
+}
+
+
+def shapes(policy: dict[str, list[str]]) -> list[str]:
+    """What grammar() reports for the lines of `policy`."""
+    lines = [policy[key] for key in ("critical", "standard", "exemptions", "targets")]
+    return grammar(*lines, names=NAMES, target_name=TARGETS)
+
+
+def full_check(policy: dict[str, list[str]]) -> list[str]:
+    """What classify() and then target_violations() report for the lines of `policy` over GRAMMAR_FILES."""
+    classified = run(policy["critical"], policy["standard"], policy["exemptions"], sources(*GRAMMAR_FILES))
+    return classified.violations + targets_check(policy["targets"], GRAMMAR_FILES, GRAMMAR_TESTS)
+
+
+class GrammarTest(unittest.TestCase):
+    def test_valid_policy(self):
+        self.assertEqual((shapes(GRAMMAR_POLICY), full_check(GRAMMAR_POLICY)), ([], []))
+
+    def test_line_shape_rules_with_the_messages_of_the_full_check(self):
+        braces = "auth/" + "{session"
+        many = "billing/" + "{ab,cd}" * 11
+        cases = [
+            (
+                "a repeated and a malformed zone header",
+                {"critical": zoned("billing/**", "# Zone 1: again.", "# zone 2: lower case.")},
+                [repeated_header("# Zone 1: again."), malformed_header("# zone 2: lower case.")],
+            ),
+            (
+                "a glob before the first zone header",
+                {"critical": ["billing/**", ZONE_1]},
+                [f"{CRITICAL}: 'billing/**' comes before the first '# Zone <n>: ' header"],
+            ),
+            (
+                "too many alternatives",
+                {"critical": zoned("billing/**", many)},
+                [f"{CRITICAL}: more than 1024 alternatives in '{many}'"],
+            ),
+            (
+                "unbalanced braces",
+                {"critical": zoned("billing/**", braces)},
+                [f"{CRITICAL}: unbalanced or nested braces in '{braces}'"],
+            ),
+            (
+                "a glob in both files",
+                {"critical": zoned("billing/**", "auth/*")},
+                [f"duplicate glob 'auth/*' in {STANDARD}"],
+            ),
+            (
+                "an empty segment and an inner '**'",
+                {"critical": zoned("billing/**", "auth//*", "billing/**/Engine.java")},
+                [
+                    f"{CRITICAL}: empty path segment in 'auth//*'",
+                    f"{CRITICAL}: '**' must be a whole last segment in 'billing/**/Engine.java'",
+                ],
+            ),
+            ("a standard glob of another form", {"standard": ["auth/**"]}, [standard_form("auth/**")]),
+            (
+                "a malformed exemption",
+                {"exemptions": ["billing/Engine.java | rename only"]},
+                [malformed_exemption("billing/Engine.java | rename only")],
+            ),
+            (
+                "a repeated exemption",
+                {"exemptions": ["billing/Engine.java | x | 2026-05-20", "billing/Engine.java | y | 2026-05-21"]},
+                [f"{EXEMPTIONS}: duplicate entry for 'billing/Engine.java'"],
+            ),
+            (
+                "an exemption with a glob",
+                {"exemptions": ["billing/*.java | rename only | 2026-05-20"]},
+                [f"{EXEMPTIONS}: 'billing/*.java' must name one source file, without globs"],
+            ),
+            (
+                "an exemption with an invalid date",
+                {"exemptions": ["billing/Engine.java | rename only | 2026-02-30"]},
+                [f"{EXEMPTIONS}: 'billing/Engine.java' has an invalid date '2026-02-30' (YYYY-MM-DD)"],
+            ),
+            ("a malformed target", {"targets": ["billing/*.java"]}, [malformed_target("billing/*.java")]),
+            (
+                "a repeated target",
+                {"targets": ["billing/Engine.java", "billing/Engine.java"]},
+                [f"{TARGETS}: duplicate entry 'billing/Engine.java'"],
+            ),
+            (
+                "a target list without entries",
+                {"targets": ["# none yet"]},
+                [f"{TARGETS}: lists no file - it must list at least one file"],
+            ),
+            (
+                "every file at once, in the order of the full check",
+                {
+                    "critical": zoned("billing/**", "auth//*"),
+                    "standard": ["auth/**"],
+                    "exemptions": ["billing/Engine.java"],
+                    "targets": [],
+                },
+                [
+                    f"{CRITICAL}: empty path segment in 'auth//*'",
+                    standard_form("auth/**"),
+                    malformed_exemption("billing/Engine.java"),
+                    f"{TARGETS}: lists no file - it must list at least one file",
+                ],
+            ),
+        ]
+        for label, changes, expected in cases:
+            with self.subTest(label):
+                policy = {**GRAMMAR_POLICY, **changes}
+                self.assertEqual(shapes(policy), expected)
+                self.assertEqual([message for message in full_check(policy) if message in expected], expected)
+
+    def test_problems_of_the_tree_or_the_date_are_not_reported(self):
+        cases = [
+            ("a glob that matches no file", {"critical": zoned("billing/**", "queue/**")}),
+            ("a standard glob that matches only critical files", {"standard": ["auth/*", "billing/*"]}),
+            ("a file in two zones", {"critical": [ZONE_1, "billing/**", "# Zone 2: two.", "billing/Engine.java"]}),
+            ("an unclassified package", {"standard": []}),
+            ("an exemption of a file that is no source file", {"exemptions": ["billing/Gone.java | x | 2026-05-20"]}),
+            ("an exemption of a standard file", {"exemptions": ["auth/Token.java | x | 2026-05-20"]}),
+            ("an expired exemption", {"exemptions": ["billing/Engine.java | x | 2026-05-18"]}),
+            ("an exemption too far ahead", {"exemptions": ["billing/Engine.java | x | 2027-01-01"]}),
+            ("a target that is not a source file", {"targets": ["billing/Gone.java"]}),
+            ("a target without its own test", {"targets": ["billing/Ledger.java"]}),
+            ("a target whose own test is forbidden", {"targets": ["billing/SettleIntegration.java"]}),
+        ]
+        for label, changes in cases:
+            with self.subTest(label):
+                policy = {**GRAMMAR_POLICY, **changes}
+                self.assertNotEqual(full_check(policy), [])
+                self.assertEqual(shapes(policy), [])
+
+    def test_no_target_list_reports_nothing_about_targets(self):
+        lines = (GRAMMAR_POLICY["critical"], GRAMMAR_POLICY["standard"], GRAMMAR_POLICY["exemptions"])
+        self.assertEqual(grammar(*lines, None, names=NAMES), [])
+        self.assertEqual(
+            grammar(*lines, [], names=NAMES, target_name=TARGETS),
+            [f"{TARGETS}: lists no file - it must list at least one file"],
+        )
+
+
+class ExemptionEntriesTest(unittest.TestCase):
+    def test_entries_by_shape_under_the_base(self):
+        lines = [
+            "# comment",
+            "",
+            " billing/Engine.java | rename only | 2026-05-19 \r",
+            "auth/Token.java|long expired|2001-01-31",
+            "billing/Gone.java | far ahead | 2099-12-31",
+        ]
+        expected = [
+            ("billing/Engine.java", date(2026, 5, 19)),
+            ("auth/Token.java", date(2001, 1, 31)),
+            ("billing/Gone.java", date(2099, 12, 31)),
+        ]
+        self.assertEqual(list(exemption_entries(lines, BASE).items()), [(f"{BASE}/{p}", d) for p, d in expected])
+        self.assertEqual(list(exemption_entries(lines, "").items()), expected)
+
+    def test_broken_entries_are_skipped_and_a_repeated_path_keeps_the_first(self):
+        lines = [
+            "billing/Engine.java | no date",
+            "billing/*.java | rename only | 2026-05-20",
+            "billing/Ledger.java | rename only | 2026-02-30",
+            "auth/Token.java | first | 2026-05-20",
+            "auth/Token.java | second | 2026-06-01",
+        ]
+        self.assertEqual(exemption_entries(lines, BASE), {f"{BASE}/auth/Token.java": date(2026, 5, 20)})
+
+
+class ZoneNamesTest(unittest.TestCase):
+    def test_zones_of_well_formed_headers_in_file_order_each_once(self):
+        lines = [
+            "# Zone 3: three.",
+            "billing/**",
+            "# Zone 1: one.",
+            "# Zone 3: three again.",
+            "# Zone 05: padded.",
+            "# zone 2: lower case.",
+            "  # Zone 12: indented. \r",
+            "# Zone 1000: too large.",
+        ]
+        self.assertEqual(zone_names(lines), ["Z3", "Z1", "Z12"])
+        self.assertEqual(zone_names(["billing/**"]), [])
 
 
 if __name__ == "__main__":
