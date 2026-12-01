@@ -1303,6 +1303,16 @@ class BaseProfileInputTest(SpellingCase):
                 with self.subTest(extra=extra, target=target.name):
                     self.assert_refused("--json-out", target, message, *extra)
 
+    def test_failed_parse_with_a_last_base_without_a_value(self):
+        target = self.repo / "policy" / "zones.txt"
+        argv = ["--repo", str(self.repo), "policy", "--base", "main", "--json-out", str(target), "--base"]
+        code, _, err = self.run_main(*argv)
+        self.assertEqual(code, 2, err)
+        message = "is the policy file policy/zones.txt of the profile at the merge base"
+        self.assertIn(f"error: --json-out {target} {message}\n", err)
+        self.assertEqual(target.read_bytes(), self.CRITICAL)
+        self.assertEqual(os.listdir(self.work), [])
+
     def test_failed_parse_without_a_merge_base_or_a_usable_ref(self):
         target = self.repo / "policy" / "zones.txt"
         for ref in ("no-such-ref", "-main"):

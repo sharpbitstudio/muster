@@ -53,6 +53,7 @@ SOURCES = (
 TEST_FILES = ("billing/LedgerTest.java", "codec/ParserTest.java", "auth/TokenTest.java")
 LEDGER, RATES, TOKEN, PARSER = (f"{APP}/{name}" for name in SOURCES[:4])
 WORKER = f"{APP}/queue/Worker.java"
+SPOOL, CIPHER = f"{APP}/queue/Spool.java", f"{APP}/codec/Cipher.java"  # never at the merge base
 LEFT_RATES = f"left zone Z1 for standard; moved from {RATES}"  # the detail of Rates.java moved to codec
 CRITICAL = "# Zone 1: money.\nbilling/**\n# Zone 2: access.\nauth/**\n# Zone 3: audit.\naudit/**\n"
 STANDARD = "codec/*\nqueue/*\n"
@@ -224,11 +225,17 @@ class KindTest(ChangesCase):
         profile, critical, standard = "muster.toml", "policy/critical.txt", "policy/standard.txt"
         exemptions, targets = "policy/exemptions.txt", "policy/targets.txt"
         generated = INCLUDE + 'generated = ["**/queue/**"]\n'
+        excluded = 'exclude = ["**/queue/Spool.java"]\n'
+        cipher_in_zone_one = ("billing/**\n", "billing/**\ncodec/Cipher.java\n")
         rows = [
             ("critical-file-left-zone", "weakening", LEDGER, ("Z1->standard",), lambda: (
                 self.edit(critical, "billing/**", "billing/Rates.java"), self.append(standard, "billing/*\n"))),
             ("measurement-excluded", "weakening", WORKER, ("classification+loc",), lambda: (
                 self.edit(profile, INCLUDE, generated), self.edit(standard, "queue/*\n", ""))),
+            ("measurement-excluded", "weakening", f"{TESTS}/auth/TokenTest.java", ("tests+loc",), lambda: (
+                self.edit(profile, INCLUDE, INCLUDE + 'generated = ["**/auth/TokenTest.java"]\n'))),
+            ("measurement-excluded", "weakening", SPOOL, ("classification",), lambda: (  # [source].exclude, not loc
+                self.write(SPOOL, "class Spool {}\n"), self.edit(profile, INCLUDE, INCLUDE + excluded))),
             ("exemption-added", "weakening", RATES, (UNTIL,), lambda: (
                 self.append(exemptions, f"billing/Rates.java | new rates | {UNTIL}\n"))),
             ("exemption-extended", "weakening", TOKEN, (f"{UNTIL}->{LATER}",), lambda: (
@@ -253,12 +260,14 @@ class KindTest(ChangesCase):
             ("threshold-tightened", "info", profile, ("coverage.floor.line", "0.8->0.9"), lambda: (
                 self.append(profile, FLOOR.format("0.9")))),
             ("zone-changed", "info", TOKEN, ("Z2->Z1",), lambda: self.edit(critical, *AUTH_IN_ZONE_ONE)),
+            ("zone-changed", "info", CIPHER, ("standard->Z1",), lambda: (
+                self.write(CIPHER, "class Cipher {}\n"), self.edit(critical, *cipher_in_zone_one))),
             ("tool-version-changed", "info", profile, ("1.2.0->1.3.0",), lambda: (
                 self.edit(profile, 'version = "1.2.0"', 'version = "1.3.0"'))),
         ]  # fmt: skip
-        self.assertEqual([row[:2] for row in rows], list(changes.KINDS))
+        self.assertEqual(list(dict.fromkeys(row[:2] for row in rows)), list(changes.KINDS))
         for kind, severity, path, subject, change in rows:
-            with self.subTest(kind=kind):
+            with self.subTest(kind=kind, path=path):
                 self.reset()
                 change()
                 outcome = self.run_policy()
@@ -304,7 +313,7 @@ class KindTest(ChangesCase):
         self.assertEqual(len(outcome.flags("known-variation-added")), 42)
         items = [line for line in outcome.summary.splitlines() if line.startswith("- **known-variation-added**")]
         self.assertEqual(len(items), changes.ITEMS_SHOWN)
-        self.assertIn(items[-1] + "\n(+2 more)\n", outcome.summary)
+        self.assertIn(items[-1] + "\n- ... (+2 more)\n", outcome.summary)
         first = "- **known-variation-added** `muster.toml`: known variation `Ledger.post:1:MathMutator` added"
         self.assertEqual(items[0], first)
 
@@ -508,6 +517,44 @@ class NotEvaluatedTest(ChangesCase):
         self.assertFalse(outcome.changes["evaluated"])
         self.assertTrue(outcome.changes["reason"].startswith(f"{changes.BASE_FOLDER}: cannot read lib/src: "))
 
+    def test_folder_only_the_merge_base_lists_behind_a_folder_that_cannot_be_listed(self):
+        if os.name == "nt" or os.geteuid() == 0:
+            self.skipTest("needs POSIX permissions that bind the user")
+        self.edit("muster.toml", 'roots = ["src/main/java"]', 'roots = ["src/main/java", "lib/src"]')
+        self.write("lib/src/org/example/Util.java", "class Util {}\n")
+        self.as_base()
+        self.write("muster.toml", PROFILE)
+        parent = self.repo / "lib"
+        parent.chmod(0)
+        self.addCleanup(parent.chmod, 0o755)
+        outcome = self.run_policy()
+        reason = outcome.changes["reason"]
+        self.assertFalse(outcome.changes["evaluated"])
+        self.assertTrue(reason.startswith(f"{changes.BASE_FOLDER}: cannot read lib: "), reason)
+        warnings = [line for line in outcome.out.splitlines() if line.startswith("::")]
+        self.assertEqual(warnings, [f"::warning title=Policy changes::policy changes not evaluated: {reason}"])
+
+    def test_policy_file_only_the_merge_base_names_behind_a_folder_that_cannot_be_listed(self):
+        if os.name == "nt" or os.geteuid() == 0:
+            self.skipTest("needs POSIX permissions that bind the user")
+        legacy = "legacy/exemptions.txt"
+        self.edit("muster.toml", '"policy/exemptions.txt"', f'"{legacy}"')
+        self.write(legacy, EXEMPTIONS)
+        self.as_base()
+        self.write("muster.toml", PROFILE)
+        folder = self.repo / "legacy"
+        folder.chmod(0o300)  # its files can be opened by name, but it cannot be listed
+        self.addCleanup(folder.chmod, 0o755)
+        target = self.repo / legacy
+        argv = ["--repo", str(self.repo), "policy", "--base", "main", "--json-out", str(target)]
+        err = io.StringIO()
+        with contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(err):
+            code = cli.main(argv)
+        self.assertEqual(code, 2, err.getvalue())
+        message = f"is the policy file {legacy} of the profile at the merge base"
+        self.assertIn(f"--json-out {target} {message}\n", err.getvalue())
+        self.assertEqual(target.read_bytes(), EXEMPTIONS.encode("ascii"))
+
 
 class BaseProfileTest(ChangesCase):
     def test_profile_at_the_merge_base_without_zones(self):
@@ -530,33 +577,57 @@ class BaseProfileTest(ChangesCase):
         self.assertEqual(outcome.flags("policy-file-changed"), changed)
 
     def test_tool_table_added_and_removed(self):
-        self.write("muster.toml", PROFILE.replace(TOOL, ""))
-        removed = self.run_policy()
-        self.as_base()
-        self.write("muster.toml", PROFILE.replace(TOOL, '[tool]\nversion = "2.0.0"\n\n'))
-        added = self.run_policy()
-        for outcome, change, weakening in ((removed, "1.2.0->none", 1), (added, "none->2.0.0", 0)):
-            flag = (fid("tool-version-changed", "muster.toml", change), "info")
-            self.assertEqual((outcome.flags("tool-version-changed"), outcome.changes["weakening"]), ([flag], weakening))
+        bare, only_sum = PROFILE.replace(TOOL, ""), PROFILE.replace(TOOL, f'[tool]\nsha256 = "{SHA}"\n\n')
         checksum = [(fid("tool-checksum-changed", "muster.toml", f"{SHA}->none"), "weakening")]
-        self.assertEqual((removed.flags("tool-checksum-changed"), added.flags("tool-checksum-changed")), (checksum, []))
+        # at the merge base, today, the subject, the checksum flags, and the detail in the Markdown
+        rows = [
+            ("removed", PROFILE, bare, "1.2.0->none", checksum, "tool version `1.2.0` -> none"),
+            ("added", bare, PROFILE.replace(TOOL, '[tool]\nversion = "2.0.0"\n\n'), "none->2.0.0", [],
+             "tool version none -> `2.0.0`"),
+            ("removed without a version", only_sum, bare, "none->none", checksum, "`[tool]` removed"),
+            ("added without a version", bare, only_sum, "none->none", [], "`[tool]` added"),
+        ]  # fmt: skip
+        for name, at_base, now, change, checksums, markdown in rows:
+            with self.subTest(name=name):
+                self.reset()
+                self.write("muster.toml", at_base)
+                self.as_base()
+                self.write("muster.toml", now)
+                outcome = self.run_policy()
+                flag = (fid("tool-version-changed", "muster.toml", change), "info")
+                found = (outcome.flags("tool-version-changed"), outcome.flags("tool-checksum-changed"))
+                self.assertEqual(found, ([flag], checksums))
+                self.assertEqual(outcome.changes["weakening"], len(checksums))
+                self.assertIn(f"- **tool-version-changed** `muster.toml`: {markdown}\n", outcome.summary)
+                self.assertEqual(outcome.detail("tool-version-changed"), [markdown.replace("`", "")])
 
     def test_checksum_against_the_version(self):
         other = "b" * 64
+
+        def unversioned() -> None:  # [tool] with only its sha256 at the merge base
+            self.edit("muster.toml", 'version = "1.2.0"\n', "")
+            self.as_base()
+
         rows = [
-            ("changed, same version", [f"{SHA}->{other}"], lambda: self.edit("muster.toml", SHA, other)),
+            ("changed, same version", [(f"{SHA}->{other}", f"version 1.2.0 changed: {SHA}->{other}")], lambda: (
+                self.edit("muster.toml", SHA, other))),
             ("changed with the version", [], lambda: (
                 self.edit("muster.toml", SHA, other), self.edit("muster.toml", '"1.2.0"', '"1.3.0"'))),
-            ("removed with the version", [f"{SHA}->none"], lambda: (
+            ("removed with the version", [(f"{SHA}->none", f"version 1.2.0 changed: {SHA}->none")], lambda: (
                 self.edit("muster.toml", f'sha256 = "{SHA}"\n', ""), self.edit("muster.toml", '"1.2.0"', '"1.3.0"'))),
+            ("changed, no version at both sides", [(f"{SHA}->{other}", f"version none changed: {SHA}->{other}")],
+             lambda: (unversioned(), self.edit("muster.toml", SHA, other))),
+            ("unchanged, no version at both sides", [], unversioned),
         ]  # fmt: skip
-        for name, subjects, change in rows:
+        for name, expected, change in rows:
             with self.subTest(name=name):
                 self.reset()
                 change()
                 outcome = self.run_policy()
-                flags = [(fid("tool-checksum-changed", "muster.toml", subject), "weakening") for subject in subjects]
+                flags = [(fid("tool-checksum-changed", "muster.toml", subject), "weakening") for subject, _ in expected]
                 self.assertEqual(outcome.flags("tool-checksum-changed"), flags)
+                details = [f"tool sha256 of {detail}" for _, detail in expected]
+                self.assertEqual(outcome.detail("tool-checksum-changed"), details)
 
     def test_each_threshold_lowered_and_raised(self):
         # key, a lower and a higher value as TOML writes them, the default as the subject shows it,
@@ -607,6 +678,39 @@ class BaseProfileTest(ChangesCase):
                 outcome = self.run_policy()
                 self.assertTrue(outcome.changes["evaluated"], outcome.changes)
                 self.assertEqual([outcome.flags(kind) for kind in kinds], [[] for _ in kinds])
+
+    def test_profile_named_through_a_linked_folder_and_dots(self):
+        if os.name == "nt":
+            self.skipTest("Windows takes the .. away before it follows a link")
+        (self.repo / "configs/child").mkdir(parents=True)
+        self.write("configs/muster.toml", PROFILE)
+        self.as_base()
+        self.append("configs/muster.toml", FLOOR.format("0.5"))
+        try:
+            os.symlink(self.repo / "configs/child", self.repo / "alias", target_is_directory=True)
+        except (OSError, NotImplementedError):
+            self.skipTest("cannot create a symbolic link here")
+        outcome = self.run_policy(config="alias/../muster.toml")  # the system opens configs/muster.toml
+        self.assertTrue(outcome.changes["evaluated"], outcome.changes)
+        lowered = fid("threshold-lowered", "configs/muster.toml", "coverage.floor.line", "0.8->0.5")
+        self.assertEqual(outcome.flags("threshold-lowered"), [(lowered, "weakening")])
+        changed = [(fid("policy-file-changed", "configs/muster.toml", "+3/-0"), "info")]
+        self.assertEqual(outcome.flags("policy-file-changed"), changed)
+
+    def test_ref_that_moved_on_after_the_fork(self):
+        self.append("muster.toml", FLOOR.format("0.8"))
+        fork = self.as_base()
+        self.git("checkout", "-q", "-b", "upstream")
+        self.edit("muster.toml", "line = 0.8", "line = 0.7")
+        self.git("commit", "-q", "-am", "lower on the ref")
+        self.git("checkout", "-q", "feature")
+        self.edit("muster.toml", "line = 0.8", "line = 0.75")
+        outcome = self.run_policy(ref="upstream")
+        lowered = fid("threshold-lowered", "muster.toml", "coverage.floor.line", "0.8->0.75")
+        found = (outcome.flags("threshold-lowered"), outcome.flags("threshold-tightened"))
+        self.assertEqual(found, ([(lowered, "weakening")], []))
+        self.assertEqual(outcome.changes["commit"], fork)
+        self.assertNotEqual(self.git("rev-parse", "upstream"), fork)
 
     def test_profile_named_from_outside_through_the_folder_of_the_repository(self):
         self.append("muster.toml", FLOOR.format("0.5"))
@@ -762,6 +866,37 @@ class MovedFileTest(ChangesCase):
         self.assertTrue(outcome.changes["evaluated"], outcome.changes)
         self.assertEqual((outcome.flags("critical-file-left-zone"), outcome.flags("zone-changed")), ([], []))
 
+    def test_new_file_at_the_old_path_of_a_moved_exempt_file(self):
+        session = f"{APP}/auth/Session.java"
+        self.move(True, TOKEN, session)
+        self.write(TOKEN, "class Token { int next; }\n")
+        self.write("policy/exemptions.txt", f"auth/Token.java | new | {UNTIL}\nauth/Session.java | moved | {UNTIL}\n")
+        outcome = self.run_policy()
+        added = [(fid("exemption-added", TOKEN, UNTIL), "weakening")]
+        self.assertEqual((outcome.flags("exemption-added"), outcome.flags("exemption-extended")), (added, []))
+        self.assertEqual(outcome.detail("exemption-added"), [f"exempt until {UNTIL}"])
+
+    def test_new_file_at_the_old_path_of_a_moved_target(self):
+        journal = f"{APP}/billing/Journal.java"
+        self.move(True, LEDGER, journal)
+        self.write(LEDGER, "class Ledger { int next; }\n")
+        self.write(f"{TESTS}/billing/JournalTest.java", "class JournalTest {}\n")
+        self.write("policy/targets.txt", "billing/Journal.java\nbilling/Ledger.java\ncodec/Parser.java\n")
+        outcome = self.run_policy()
+        added = [(fid("mutation-target-added", LEDGER, "target"), "info")]
+        found = (outcome.flags("mutation-target-added"), outcome.flags("mutation-target-removed"))
+        self.assertEqual(found, (added, []))
+        self.assertEqual(outcome.detail("mutation-target-added"), ["a new mutation target"])
+
+    def test_target_path_taken_by_another_moved_file(self):
+        self.git("rm", "-q", "--cached", posix_join(self.SUBFOLDER, LEDGER))
+        form = f"{APP}/codec/Format.java"
+        os.replace(self.repo / form, self.repo / LEDGER)  # paired by its content with its own old path
+        self.write("policy/targets.txt", "codec/Parser.java\n")
+        outcome = self.run_policy()
+        self.assertEqual(outcome.detail("zone-changed"), [f"zone standard -> Z1; moved from {form}"])
+        self.assertEqual(outcome.flags("mutation-target-removed"), [])
+
     def test_zones_base_changed_without_moving_files(self):
         self.edit("muster.toml", f'base = "{APP}"', 'base = "src/main/java/org/example"')
         for name in ("critical", "standard", "exemptions", "targets"):
@@ -794,6 +929,25 @@ class RuleTest(ChangesCase):
         gone = self.run_policy()
         self.assertTrue(gone.changes["evaluated"], gone.changes)
         self.assertEqual(gone.flags("measurement-excluded"), [])
+
+    def test_linked_test_folder_dropped_from_the_list(self):
+        linked = f"{TESTS}/shared"  # listed beside its parent at the merge base, which does not follow it
+        self.edit("muster.toml", 'tests = ["src/test/java"]', f'tests = ["src/test/java", "{linked}"]')
+        self.as_base()
+        self.write("muster.toml", PROFILE)
+        target = self.root / "elsewhere"
+        target.mkdir()
+        (target / "CheckTest.java").write_bytes(b"class CheckTest {}\n")
+        try:
+            os.symlink(target, self.repo / linked, target_is_directory=True)
+        except (OSError, NotImplementedError):
+            if os.name != "nt":
+                self.skipTest("cannot create a symbolic link here")
+            __import__("_winapi").CreateJunction(str(target), str(self.repo / linked))  # needs no privilege
+        outcome = self.run_policy()
+        excluded = [(fid("measurement-excluded", f"{linked}/CheckTest.java", "tests+loc"), "weakening")]
+        self.assertEqual(outcome.flags("measurement-excluded"), excluded)
+        self.assertEqual(outcome.detail("measurement-excluded"), ["left the tests, loc sets"])
 
     def test_policy_file_removed_from_the_index_but_kept_on_disk(self):
         self.git("rm", "-q", "--cached", "policy/standard.txt")
@@ -856,7 +1010,7 @@ class SideSetsTest(ChangesCase):
 
     def test_profile_without_a_source_table_has_empty_sets(self):
         cfg = Config(self.repo, self.repo / "muster.toml", {"schema": 1})
-        for name, member in changes.SETS:
+        for name, member, _ in changes.SETS:
             with self.subTest(name=name):
                 self.assertFalse(member(cfg, LEDGER))
 

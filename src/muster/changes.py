@@ -171,11 +171,15 @@ def _number(value: int | float) -> str:
 
 def _profile_path(cfg: Config) -> str | None:
     """The path of the profile relative to the repository root, normalized; None when it is outside.
-    The path is normalized before it is made relative, so that `../repo/muster.toml` from a root
-    named `repo` is inside."""
+    The folder of the profile is resolved as the system opens it (os.path.realpath(), so that
+    `alias/../muster.toml` goes through the folder the link `alias` leads to, and
+    `../repo/muster.toml` from a root named `repo` is inside), and the root is resolved the same
+    way; the profile itself, when it is a link, is not followed."""
+    path = Path(cfg.path)
     try:
-        rel = posixpath.normpath(Path(os.path.normpath(cfg.path)).relative_to(cfg.root).as_posix())
-    except ValueError:
+        folder = Path(os.path.realpath(path.parent))
+        rel = posixpath.normpath((folder / path.name).relative_to(os.path.realpath(cfg.root)).as_posix())
+    except (OSError, ValueError):  # a folder that cannot be resolved, or one outside the root
         return None
     return None if rel in (".", "..") or rel.startswith("../") else rel
 
@@ -266,18 +270,29 @@ def base_inputs(args: argparse.Namespace, cfg: Config) -> tuple[list[tuple[str, 
     (label, path), and its source and test folders (kind, folder); no output may be one of those
     files or be under one of those folders. A profile there that fails the schema still names the
     files and folders of BaseSide.policy_files() and BaseSide.folders(). Without --base or without a
-    merge base there are none, and nothing is read. It never raises: a problem is kept for report()."""
+    merge base there are none, and nothing is read. A file or a folder behind a folder that cannot be
+    listed cannot be ruled out, so it is kept. It never raises: a problem is kept for report()."""
     side = _side(args, cfg)
     if side is None:
         return [], []
     files: list[tuple[str, Path]] = []
-    if side.found and present_exact(cfg.root, side.profile):
+    if side.found and _kept(cfg.root, side.profile):
         files.append((BASE_PROFILE, cfg.root / side.profile))
     for name in side.policy_files():
-        if present_exact(cfg.root, name):
+        if _kept(cfg.root, name):
             files.append((f"the policy file {name} of {BASE_PROFILE}", cfg.root / name))
-    folders = [(kind, folder) for kind, folder in side.folders() if exists_exact(cfg.root, folder, folder=True)]
+    folders = [(kind, folder) for kind, folder in side.folders() if _kept(cfg.root, folder, folder=True)]
     return files, folders
+
+
+def _kept(root: Path, path: str, *, folder: bool = False) -> bool:
+    """Whether an input of the profile at the merge base is kept: anything at `path` with exactly
+    its name, or a folder there; also when a folder on the way cannot be listed."""
+    try:
+        present = present_exact(root, path, strict=True)
+    except OSError:
+        return True
+    return present and (not folder or exists_exact(root, path, folder=True))
 
 
 def in_classification(cfg: Config, path: str) -> bool:
@@ -302,11 +317,17 @@ def in_tests(cfg: Config, path: str) -> bool:
     )
 
 
-# The sets of measurement, in the order a subject names them, and whether a path is in each.
-SETS: tuple[tuple[str, Callable[[Config, str], bool]], ...] = (
-    ("classification", in_classification),
-    ("tests", in_tests),
-    ("loc", in_loc_set),
+def _current_loc(cfg: Config, checked: CheckedPolicy) -> set[str]:
+    """The LOC set of today, as `loc` takes it from the walk of the source and test folders."""
+    return {path for path in {*checked.sets.walked_sources, *checked.sets.walked_tests} if in_loc_set(cfg, path)}
+
+
+# The sets of measurement, in the order a subject names them: whether a path is in each by the
+# profile at the merge base, and the current set as today's walk gives it.
+SETS: tuple[tuple[str, Callable[[Config, str], bool], Callable[[Config, CheckedPolicy], set[str]]], ...] = (
+    ("classification", in_classification, lambda cfg, checked: set(checked.sets.sources)),
+    ("tests", in_tests, lambda cfg, checked: set(checked.sets.tests)),
+    ("loc", in_loc_set, _current_loc),
 )
 
 
@@ -388,7 +409,9 @@ def _zone_items(
 def _policy_items(
     cfg: Config, base: Config, lines: dict[str, list[str]], checked: CheckedPolicy, moves: dict[str, str]
 ) -> list[Item]:
-    """The zone headers, the exemptions and the mutation targets at both sides."""
+    """The zone headers, the exemptions and the mutation targets at both sides. A current file is
+    known at the merge base by the path it moved from; a file that did not move, at the old path of
+    another file's move, is new: it has no path there."""
     items: list[Item] = []
     if "zones.critical" in lines:
         current = set(zone_names(_current_lines(checked, "zones.critical")))
@@ -399,10 +422,17 @@ def _policy_items(
     if not _has(base, "zones.base"):
         return items
     old_base, new_base = base.get("zones.base"), cfg.get("zones.base")
+    forward = {old: new for new, old in moves.items()}
+
+    def base_path(path: str) -> str | None:
+        if path in moves:
+            return moves[path]
+        return None if path in forward else path
+
     before = exemption_entries(lines.get("zones.exemptions", []), old_base)
     for path, until in exemption_entries(_current_lines(checked, "zones.exemptions"), new_base).items():
-        old = moves.get(path)
-        was = before.get(path if old is None else old)
+        old, at_base = moves.get(path), base_path(path)
+        was = None if at_base is None else before.get(at_base)
         if was is None:
             detail = _plain("exempt until ") + ((until.isoformat(), True),) + _moved(old)
             items.append(Item("exemption-added", path, (until.isoformat(),), detail))
@@ -413,16 +443,17 @@ def _policy_items(
             items.append(Item("exemption-extended", path, (change,), detail))
     targets = target_files(lines["mutation.targets"], old_base) if "mutation.targets" in lines else []
     current = list(checked.target_files or ())
-    forward = {old: new for new, old in moves.items()}
-    sources, listed = set(checked.sets.sources), set(current)
+    # The current classified file of each merge-base path; one at most, as base_path() never repeats one.
+    holders = {at_base: path for path in checked.sets.sources if (at_base := base_path(path)) is not None}
+    listed = set(current)
     for target in dict.fromkeys(targets):
-        path = forward.get(target, target)
-        if path in sources and path not in listed:
+        path = holders.get(target)
+        if path is not None and path not in listed:
             detail = _plain("no longer a mutation target") + _moved(target if path != target else None)
             items.append(Item("mutation-target-removed", path, ("target",), detail))
     known = set(targets)
     for path in current:
-        if moves.get(path, path) not in known:
+        if base_path(path) not in known:
             detail = _plain("a new mutation target") + _moved(moves.get(path))
             items.append(Item("mutation-target-added", path, ("target",), detail))
     return items
@@ -480,44 +511,68 @@ def _shown_value(value: str | None) -> Detail:
 
 def _tool_items(cfg: Config, base: Config, profile: str) -> list[Item]:
     """The [tool] table at both sides: a checksum removed (whatever the version, also with [tool]
-    gone) or changed for the same version, and a version changed, added or removed."""
+    gone) or changed for the same version (unset at both sides included), and a version changed,
+    added or removed, or the table added or removed without a version."""
     items: list[Item] = []
     was, now = base.get("tool.version"), cfg.get("tool.version")
     old_sum, new_sum = base.get("tool.sha256"), cfg.get("tool.sha256")
-    same_version = was is not None and was == now
+    same_version = was == now
     if old_sum is not None and (new_sum is None or (same_version and new_sum != old_sum)):
         change = f"{old_sum}->{new_sum or 'none'}"
         detail = _plain("tool sha256 of version ") + _shown_value(was) + _plain(" changed: ")
         detail += _shown_value(old_sum) + _plain("->") + _shown_value(new_sum)
         items.append(Item("tool-checksum-changed", profile, (change,), detail))
-    if was != now or (base.get("tool") is None) != (cfg.get("tool") is None):
+    if not same_version or (base.get("tool") is None) != (cfg.get("tool") is None):
         change = f"{'none' if was is None else was}->{'none' if now is None else now}"
-        detail = _plain("tool version ") + _shown_value(was) + _plain(" -> ") + _shown_value(now)
+        if same_version:  # the table alone came or went
+            detail = (("[tool]", True), (" removed" if cfg.get("tool") is None else " added", False))
+        else:
+            detail = _plain("tool version ") + _shown_value(was) + _plain(" -> ") + _shown_value(now)
         items.append(Item("tool-version-changed", profile, (change,), detail))
     return items
 
 
-def _measured_items(cfg: Config, base: Config, universe: set[str], moves: dict[str, str]) -> list[Item]:
-    """Each file of the current tree that a set of measurement had at the merge base and has no more."""
+def _measured_items(
+    cfg: Config, base: Config, checked: CheckedPolicy, universe: set[str], moves: dict[str, str]
+) -> list[Item]:
+    """Each file of the current tree that a set of measurement had at the merge base and has no more:
+    the merge base judges it by its path there, today it is in a set only when today's walk has it."""
+    sets = [(name, member, current(cfg, checked)) for name, member, current in SETS]
     items = []
     for path in sorted(universe):
         old = moves.get(path)
-        left = [name for name, member in SETS if member(base, path if old is None else old) and not member(cfg, path)]
+        left = [name for name, member, now in sets if member(base, path if old is None else old) and path not in now]
         if left:
             detail = _plain(f"left the {', '.join(left)} set{'s' if len(left) > 1 else ''}") + _moved(old)
             items.append(Item("measurement-excluded", path, ("+".join(left),), detail))
     return items
 
 
+def _unreadable(root: Path, exc: OSError) -> str:
+    """The reason of a folder that cannot be listed, as walk() words it for a folder it cannot read."""
+    try:
+        folder = Path(exc.filename).relative_to(root).as_posix()
+    except (TypeError, ValueError):  # no file name, or one outside the root
+        folder = exc.filename
+    return f"{BASE_FOLDER}: cannot read {folder}: {exc.strerror or exc}"
+
+
 def _model(cfg: Config, commit: str, side: BaseSide, checked: CheckedPolicy, today: date) -> list[Item]:
     """The weakening and the info items of the policy model. The universe is every file walked under
     the folders of both sides (a folder only the merge base lists and that is gone from disk is left
     out) and every file git sees as renamed to a path outside all of them. A git failure, or a folder
-    only the merge base lists that cannot be walked, raises ReportError."""
+    only the merge base lists that cannot be walked or that a folder on its way hides, raises
+    ReportError."""
     base = side.cfg
     listed = {normalize(folder) for folder in _folders(cfg)}
     extra = [folder for folder in _folders(base) if normalize(folder) not in listed]
-    present = [folder for folder in extra if exists_exact(cfg.root, normalize(folder), folder=True)]
+    present = []
+    for folder in extra:
+        try:
+            if present_exact(cfg.root, folder, strict=True) and exists_exact(cfg.root, folder, folder=True):
+                present.append(folder)
+        except OSError as exc:
+            raise ReportError(_unreadable(cfg.root, exc)) from None
     try:
         walked = walk(cfg.root, BASE_FOLDER, present)
     except ConfigError as exc:
@@ -532,7 +587,7 @@ def _model(cfg: Config, commit: str, side: BaseSide, checked: CheckedPolicy, tod
     }
     moves = _moves(cfg.root, commit, folders, universe, renames)
     items = _zone_items(base, side.lines, checked, moves, today)
-    items += _measured_items(cfg, base, universe, moves)
+    items += _measured_items(cfg, base, checked, universe, moves)
     items += _policy_items(cfg, base, side.lines, checked, moves)
     items += _profile_items(cfg, base, side.profile)
     return items
@@ -596,7 +651,7 @@ def _markdown(ref: str, commit: str | None, reason: str | None, items: list[Item
         found = [item for item in items if item.kind == kind]
         lines += [item.markdown() for item in found[:ITEMS_SHOWN]]
         if len(found) > ITEMS_SHOWN:
-            lines.append(f"(+{len(found) - ITEMS_SHOWN} more)")
+            lines.append(f"- ... (+{len(found) - ITEMS_SHOWN} more)")
     return lines
 
 
