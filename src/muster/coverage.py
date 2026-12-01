@@ -26,7 +26,7 @@ from muster import policy
 from muster.adapters import SourceResolver, exists, jacoco, junit
 from muster.adapters.jacoco import CoverageReport, FileCoverage
 from muster.config import Config, require
-from muster.gitio import count_file_lines, diff_since, parse_diff, ref_problem, untracked_under
+from muster.gitio import count_file_lines, diff_since, parse_diff, ref_argument, untracked_under
 from muster.paths import file_argument, resolve_glob
 from muster.policy import CheckedPolicy
 from muster.report import FatalError, Report, ReportError, code_span, md_path, percent_digits
@@ -39,14 +39,6 @@ UNCOVERED_ITEMS_CAP = 40
 SHOWN_PATHS = 10  # paths listed in data for the excluded and the unresolved files
 SKIPPED_NOTE = "; freshness not checked"
 _DATE = re.compile(r"[0-9]{4}-[0-9]{2}-[0-9]{2}")
-
-
-def ref_argument(text: str) -> str:
-    """The argparse type of --base: a ref git could read as an option, or an empty one, is a usage error."""
-    problem = ref_problem(text)
-    if problem:
-        raise argparse.ArgumentTypeError(f"the ref {text!r} {problem}")
-    return text
 
 
 def _day(text: str) -> date:

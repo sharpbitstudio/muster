@@ -675,6 +675,8 @@ FILE_KEYS = (
     "mutation.report",
     "mutation.tool_versions.file",
 )
+# The profile keys of the policy files, in the order the policy command reads them.
+POLICY_FILES = ("zones.critical", "zones.standard", "zones.exemptions", "mutation.targets")
 
 
 def named_files(cfg: Config, *, leave_out: tuple[str, ...] = ()) -> list[tuple[str, Path]]:

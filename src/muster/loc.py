@@ -32,8 +32,14 @@ import posixpath
 from fractions import Fraction
 
 from muster.config import Config, ConfigError, require
-from muster.coverage import ref_argument
-from muster.gitio import binary_counts_since, count_file_lines, numstat_since, trailer_values, untracked_under
+from muster.gitio import (
+    binary_counts_since,
+    count_file_lines,
+    numstat_since,
+    ref_argument,
+    trailer_values,
+    untracked_under,
+)
 from muster.lang import Language, count_file, language_of
 from muster.paths import group_of, in_loc_set, loc_set
 from muster.report import Report, ReportError, code_span, md_path, one_line

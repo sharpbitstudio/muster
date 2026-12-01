@@ -22,7 +22,9 @@ the JUnit files of tests.results (a glob); and the fallback in src/__main__.py, 
 or a broken install, writes --json-out without any check. Once that holds, the outputs that must not
 outlive a failed run are removed before the command does anything else, and those removed when the
 run fails go on any exit 2 or 3. With `policy --base`, the policy files and the source and test
-folders that the profile at the merge base names count as inputs and folders as well.
+folders that the profile at the merge base names count as inputs and folders as well: also when the
+current profile fails its check, and after a failed parse as far as the repository and the merge
+base of the last --base read from argv can be found.
 """
 
 from __future__ import annotations
@@ -48,7 +50,7 @@ from muster.config import (
     load_unchecked,
     named_files,
 )
-from muster.gitio import find_repo_root, git, merge_base
+from muster.gitio import find_repo_root, git, merge_base, ref_problem
 from muster.paths import path_key, same_file
 from muster.report import (
     FatalError,
@@ -573,8 +575,9 @@ def _arm_scanned(inv: Invocation) -> None:
     one of the repository, a file that profile names or a file under one of its source or test
     folders, as far as it parses (the --repo and --config read from argv may be anything), or an
     input file of the options as read from argv (_scanned_inputs(): --before, --after, --diff-file,
-    a --baseline that is no count, and the JUnit files of --junit-before and --junit-after); else
-    the envelope and the line go there."""
+    a --baseline that is no count, and the JUnit files of --junit-before and --junit-after), or for
+    `policy` a file or a folder of the profile at the merge base (_refuse_scanned_base()); else the
+    envelope and the line go there."""
     words = _options(inv.argv)
     json_out = _scan_option(words, "--json-out")
     json_out = json_out if json_out not in ("", "-") else None
@@ -592,7 +595,30 @@ def _arm_scanned(inv: Invocation) -> None:
         repo = _scan_option(before, "--repo")
         inputs, walked = _scanned_inputs(words)
         _refuse_profile_clashes(inv, named, repo, value, default=True, inputs=inputs, walked=walked)
+        if _scan_command(words) == "policy":
+            _refuse_scanned_base(inv, named, repo, value, _scan_option(words, "--base"))
     _arm(inv, json_out, summary)
+
+
+def _refuse_scanned_base(inv: Invocation, named: Inputs, repo: str | None, value: str, ref: str | None) -> None:
+    """After a failed parse of `policy`: refuse an output that is a file, or is under a folder, that
+    the profile at the merge base of the --base `ref` read from argv names (changes.base_inputs()),
+    as far as the repository and the merge base can be found: exit 2, and nothing is removed or
+    written. A ref that git could read as an option, a NUL in `repo` or `value`, no repository or no
+    merge base give nothing. A path that cannot be resolved is no clash. Only a UsageError is raised."""
+    if ref is None or ref_problem(ref) or "\0" in value or "\0" in (repo or ""):
+        return
+    try:
+        root = _repo_root(repo)
+    except UsageError:  # the folder cannot be resolved
+        return
+    commit = _merge_base(root, ref)
+    if commit is None:
+        return
+    empty = Config(root, config_path(root, value), {})
+    files, folders = changes.base_inputs(argparse.Namespace(base=ref, base_commit=commit), empty)
+    _refuse_clashes(inv, named, files, best_effort=True)
+    _refuse_under_folders(inv, named, empty, folders, best_effort=True)
 
 
 def run_version(args: argparse.Namespace, inv: Invocation) -> int:
@@ -650,9 +676,14 @@ def run_analysis(
         cfg = load(root, args.config)
     except ConfigError:
         unchecked = load_unchecked(root, args.config)
-        if unchecked is not None:  # no command runs on it, so no file it names is an output
-            _refuse_clashes(inv, _named(json_out, summary), given + named_files(unchecked), walked)
-            _refuse_under_folders(inv, _named(json_out, summary), unchecked)
+        named = _named(json_out, summary)
+        empty = Config(root, config_path(root, args.config), {})
+        # base_inputs() uses only the root and the path of the profile
+        base_files, base_folders = analysis.base_inputs(args, empty) if named else ([], [])
+        if unchecked is not None or base_files or base_folders:  # no command runs, so no file named is an output
+            profile_files = named_files(unchecked) if unchecked is not None else []
+            _refuse_clashes(inv, named, given + profile_files + base_files, walked)
+            _refuse_under_folders(inv, named, unchecked if unchecked is not None else empty, base_folders)
         raise
     if summary is None and cfg.output_dir is not None:
         name = f"{cfg.output_dir}/{args.command}.md"

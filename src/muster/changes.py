@@ -2,20 +2,23 @@
 
 The profile and its policy files are read at the merge base through git (gitio.blob_at), at the
 path of the profile relative to the repository root. That side is compared with the current one
-over the current source tree: the files walked under the source and test folders of both profiles,
-each known at the merge base by its old path when git sees a rename, or when an untracked file has
-the object id of a base file that is gone from the tree, and else by the same path. Each side judges
-a file by its own profile: the classification set, the test set and the LOC set, and the zone that
-the globs and zones.base of that side give it.
+over the current source tree: the files walked under the source and test folders of both profiles
+and the files git sees as renamed to a path outside all of them, each known at the merge base by its
+old path when git sees a rename, or when an untracked file under those folders has the object id of
+a base file that is gone from the tree, and else by the same path. Each side judges a file by its
+own profile: the classification set, the test set and the LOC set, and the zone that the globs and
+zones.base of that side give it, only to a file that side classifies.
 
 Each change found is a flag of the `policy` section, weakening or info, in the order of KINDS, then
 by path and subject; a flag never changes the exit code. Without a merge base nothing is compared.
 A profile at the merge base that cannot be used (outside the repository, missing, not UTF-8, not
 TOML, against the schema), a policy file it names that is missing or not UTF-8, a broken line shape
-of one of them, or a git failure leave the model not evaluated, with the reason; the changed policy
-files are still reported then. A rule that needs a key the profile at the merge base does not set
-gives nothing: without [zones] no zone, exemption or target is compared, and without [source] the
-sets of that side are empty.
+of one of them, an untracked policy file that cannot be read, a folder only that profile lists that
+cannot be walked, or a git failure leave the model not evaluated, with the reason and a warning; the
+changed policy files are still reported then, also those named by a profile at the merge base that
+fails the schema, as far as its names are canonical paths. A rule that needs a key the profile at
+the merge base does not set gives nothing: without [zones] no zone, exemption or target is compared,
+and without [source] the sets of that side are empty.
 """
 
 from __future__ import annotations
@@ -30,7 +33,8 @@ from datetime import date
 from pathlib import Path
 from typing import TYPE_CHECKING
 
-from muster.config import Config, ConfigError, validate
+from muster.config import POLICY_FILES, Config, ConfigError, listed_folders, validate
+from muster.config import path as path_check
 from muster.gitio import (
     binary_counts_since,
     blob_at,
@@ -50,8 +54,6 @@ from muster.zones import STANDARD_ZONE, ZONE_NAME, Names, classify, exemption_en
 if TYPE_CHECKING:
     from muster.policy import CheckedPolicy
 
-# The profile keys of the policy files, in the order the policy command reads them.
-POLICY_FILES = ("zones.critical", "zones.standard", "zones.exemptions", "mutation.targets")
 # Every kind of flag of this section with its severity, in the order of the flags.
 KINDS = (
     ("critical-file-left-zone", "weakening"),
@@ -77,6 +79,8 @@ _ORDER = {kind: i for i, (kind, _) in enumerate(KINDS)}
 ITEMS_SHOWN = 40  # of each kind in the Markdown
 TITLE = "Policy changes"
 BASE_PROFILE = "the profile at the merge base"
+BASE_FOLDER = f"a folder of {BASE_PROFILE}"  # the key of a walk error of a folder only that profile lists
+_PATH = path_check()
 # The thresholds: key, the effective value of a profile, and whether a lower value weakens the policy.
 THRESHOLDS: tuple[tuple[str, Callable[[Config], int | float], bool], ...] = (
     ("coverage.floor.line", lambda cfg: cfg.coverage_floor["line"], True),
@@ -103,6 +107,33 @@ class BaseSide:
     cfg: Config | None = None  # the profile at the merge base, when it passed the schema
     lines: dict[str, list[str]] = field(default_factory=dict)  # the lines of each policy file read, by key
     reason: str | None = None  # why the model is not evaluated; None when it can be
+    parsed: Config | None = None  # the profile at the merge base as TOML gives it, also when it failed the schema
+
+    def policy_files(self) -> list[str]:
+        """The policy files the profile at the merge base names, in the order of POLICY_FILES: on a
+        profile that failed the schema only the values that are canonical repository-relative paths."""
+        if self.parsed is None:
+            return []
+        return [name for key in POLICY_FILES if _is_path(key, name := self.parsed.get(key))]
+
+    def folders(self) -> list[tuple[str, str]]:
+        """The source and test folders (kind, folder) the profile at the merge base lists: on a
+        profile that failed the schema only those that listed_folders() keeps."""
+        if self.parsed is None:
+            return []
+        pairs = (("source", "source.roots"), ("test", "source.tests"))
+        return [(kind, folder) for kind, key in pairs for folder in listed_folders(self.parsed, key)]
+
+
+def _is_path(key: str, value: object) -> bool:
+    """Whether `value` is a string that the schema takes as a path."""
+    if value is None:
+        return False
+    try:
+        _PATH(key, value)
+    except ConfigError:
+        return False
+    return True
 
 
 @dataclass(frozen=True)
@@ -139,9 +170,11 @@ def _number(value: int | float) -> str:
 
 
 def _profile_path(cfg: Config) -> str | None:
-    """The path of the profile relative to the repository root, normalized; None when it is outside."""
+    """The path of the profile relative to the repository root, normalized; None when it is outside.
+    The path is normalized before it is made relative, so that `../repo/muster.toml` from a root
+    named `repo` is inside."""
     try:
-        rel = posixpath.normpath(cfg.path.relative_to(cfg.root).as_posix())
+        rel = posixpath.normpath(Path(os.path.normpath(cfg.path)).relative_to(cfg.root).as_posix())
     except ValueError:
         return None
     return None if rel in (".", "..") or rel.startswith("../") else rel
@@ -193,11 +226,11 @@ def _read_base(cfg: Config, commit: str) -> BaseSide:
         data = tomllib.loads(text)
     except (ValueError, RecursionError):  # no stdlib text: it differs between versions
         return BaseSide(profile, True, reason=f"{BASE_PROFILE} is not TOML")
+    base = Config(cfg.root, cfg.path, data)
     try:
         validate(data)
     except ConfigError as exc:
-        return BaseSide(profile, True, reason=f"{BASE_PROFILE} is invalid: {exc}")
-    base = Config(cfg.root, cfg.path, data)
+        return BaseSide(profile, True, reason=f"{BASE_PROFILE} is invalid: {exc}", parsed=base)
     lines: dict[str, list[str]] = {}
     for key in POLICY_FILES:
         name = base.get(key)
@@ -206,14 +239,14 @@ def _read_base(cfg: Config, commit: str) -> BaseSide:
         try:
             blob = blob_at(cfg.root, commit, name)
         except ReportError as exc:
-            return BaseSide(profile, True, base, lines, str(exc))
+            return BaseSide(profile, True, base, lines, str(exc), base)
         if blob is None:
-            return BaseSide(profile, True, base, lines, f"{name} is missing at the merge base")
+            return BaseSide(profile, True, base, lines, f"{name} is missing at the merge base", base)
         text = _decode(blob)
         if text is None:
-            return BaseSide(profile, True, base, lines, f"{name} at the merge base is not valid UTF-8")
+            return BaseSide(profile, True, base, lines, f"{name} at the merge base is not valid UTF-8", base)
         lines[key] = records(text)
-    return BaseSide(profile, True, base, lines, _grammar_problem(base, lines))
+    return BaseSide(profile, True, base, lines, _grammar_problem(base, lines), base)
 
 
 def _side(args: argparse.Namespace, cfg: Config) -> BaseSide | None:
@@ -231,23 +264,19 @@ def _side(args: argparse.Namespace, cfg: Config) -> BaseSide | None:
 def base_inputs(args: argparse.Namespace, cfg: Config) -> tuple[list[tuple[str, Path]], list[tuple[str, str]]]:
     """What the profile at the merge base names and the disk has: the profile and its policy files
     (label, path), and its source and test folders (kind, folder); no output may be one of those
-    files or be under one of those folders. Without --base or without a merge base there are none,
-    and nothing is read. It never raises: a problem is kept for report()."""
+    files or be under one of those folders. A profile there that fails the schema still names the
+    files and folders of BaseSide.policy_files() and BaseSide.folders(). Without --base or without a
+    merge base there are none, and nothing is read. It never raises: a problem is kept for report()."""
     side = _side(args, cfg)
     if side is None:
         return [], []
     files: list[tuple[str, Path]] = []
     if side.found and present_exact(cfg.root, side.profile):
         files.append((BASE_PROFILE, cfg.root / side.profile))
-    folders: list[tuple[str, str]] = []
-    if side.cfg is not None:
-        for key in POLICY_FILES:
-            name = side.cfg.get(key)
-            if name is not None and present_exact(cfg.root, name):
-                files.append((f"the policy file {name} of {BASE_PROFILE}", cfg.root / name))
-        for kind, key in (("source", "source.roots"), ("test", "source.tests")):
-            listed = side.cfg.get(key, [])
-            folders += [(kind, folder) for folder in listed if exists_exact(cfg.root, folder, folder=True)]
+    for name in side.policy_files():
+        if present_exact(cfg.root, name):
+            files.append((f"the policy file {name} of {BASE_PROFILE}", cfg.root / name))
+    folders = [(kind, folder) for kind, folder in side.folders() if exists_exact(cfg.root, folder, folder=True)]
     return files, folders
 
 
@@ -285,12 +314,12 @@ def _folders(cfg: Config) -> list[str]:
     return [*cfg.get("source.roots", []), *cfg.get("source.tests", [])]
 
 
-def _moves(root: Path, commit: str, folders: list[str], universe: set[str]) -> dict[str, str]:
-    """Current path -> path at `commit` of each file found under another path: the renames git
-    sees, then each untracked regular file of `universe`, in sorted order, that has the object id of
-    a file at `commit` that `universe` no longer has and that is not the old side of a rename; each
-    such file pairs once."""
-    moves = dict(renames_since(root, commit, folders))
+def _moves(root: Path, commit: str, folders: list[str], universe: set[str], renames: dict[str, str]) -> dict[str, str]:
+    """Current path -> path at `commit` of each file found under another path: the `renames` git
+    sees, then each untracked regular file of `universe` under `folders`, in sorted order, that has
+    the object id of a file at `commit` under `folders` that `universe` no longer has and that is
+    not the old side of a rename; each such file pairs once."""
+    moves = dict(renames)
     loose = [
         path
         for path in untracked_under(root, folders)
@@ -325,10 +354,13 @@ def _current_lines(checked: CheckedPolicy, key: str) -> list[str]:
 def _zone_items(
     base: Config, lines: dict[str, list[str]], checked: CheckedPolicy, moves: dict[str, str], today: date
 ) -> list[Item]:
-    """The zone of each file of the classification set at both sides."""
+    """The zone of each file of the classification set at both sides: a file has a zone at the merge
+    base only when that side classified it, by the path it had there."""
     if not _has(base, "zones.base", "zones.critical", "zones.standard"):
         return []
-    sources = checked.sets.sources
+    sources = [path for path in checked.sets.sources if in_classification(base, moves.get(path, path))]
+    if not sources:
+        return []
     names = Names(base.get("zones.critical"), base.get("zones.standard"), base.get("zones.exemptions", ""))
     old = classify(
         lines["zones.critical"],
@@ -372,11 +404,12 @@ def _policy_items(
         old = moves.get(path)
         was = before.get(path if old is None else old)
         if was is None:
-            detail = _plain(f"exempt until {until.isoformat()}") + _moved(old)
+            detail = _plain("exempt until ") + ((until.isoformat(), True),) + _moved(old)
             items.append(Item("exemption-added", path, (until.isoformat(),), detail))
         elif until > was:
             change = f"{was.isoformat()}->{until.isoformat()}"
-            detail = _plain(f"exemption extended from {was.isoformat()} to {until.isoformat()}") + _moved(old)
+            dates = ((was.isoformat(), True), (" to ", False), (until.isoformat(), True))
+            detail = _plain("exemption extended from ") + dates + _moved(old)
             items.append(Item("exemption-extended", path, (change,), detail))
     targets = target_files(lines["mutation.targets"], old_base) if "mutation.targets" in lines else []
     current = list(checked.target_files or ())
@@ -390,7 +423,8 @@ def _policy_items(
     known = set(targets)
     for path in current:
         if moves.get(path, path) not in known:
-            items.append(Item("mutation-target-added", path, ("target",), _plain("a new mutation target")))
+            detail = _plain("a new mutation target") + _moved(moves.get(path))
+            items.append(Item("mutation-target-added", path, ("target",), detail))
     return items
 
 
@@ -404,8 +438,9 @@ def _profile_items(cfg: Config, base: Config, profile: str) -> list[Item]:
             continue
         lowered = now < was
         kind = "threshold-lowered" if lowered == lower_weakens else "threshold-tightened"
-        detail = f"{key} {'lowered' if lowered else 'raised'} from {_number(was)} to {_number(now)}"
-        items.append(Item(kind, profile, (key, f"{_number(was)}->{_number(now)}"), _plain(detail)))
+        detail = _plain(f"{key} {'lowered' if lowered else 'raised'} from ")
+        detail += ((_number(was), True), (" to ", False), (_number(now), True))
+        items.append(Item(kind, profile, (key, f"{_number(was)}->{_number(now)}"), detail))
     suites = {suite["name"] for suite in cfg.get("coverage.full_run_suites", [])}
     for name in dict.fromkeys(suite["name"] for suite in base.get("coverage.full_run_suites", [])):
         if name not in suites:
@@ -414,14 +449,14 @@ def _profile_items(cfg: Config, base: Config, profile: str) -> list[Item]:
     languages = {lang.name: lang for lang in cfg.languages}
     for lang in base.languages:
         now = languages.get(lang.name)
-        for pattern in lang.skip_patterns:
+        for pattern in dict.fromkeys(lang.skip_patterns):
             if now is None or pattern not in now.skip_patterns:
                 detail = _plain("skip pattern ") + ((pattern, True),) + _plain(" of ") + ((lang.name, True),)
                 items.append(Item("skip-pattern-removed", profile, (lang.name, pattern), detail + _plain(" removed")))
     sections = cfg.get("check.sections", [])
     for name in base.get("check.sections", []):
         if name not in sections:
-            detail = _plain(f"section {name} removed from check.sections")
+            detail = _plain("section ") + ((name, True),) + _plain(" removed from check.sections")
             items.append(Item("section-removed", profile, (name,), detail))
     for cls, method, line, mutator in _known_variation(cfg):
         if (cls, method, line, mutator) not in base.known_variation:
@@ -438,23 +473,26 @@ def _known_variation(cfg: Config) -> list[tuple[str, str, int, str]]:
     return [(entry["class"], entry["method"], entry["line"], entry["mutator"]) for entry in entries]
 
 
-def _shown_version(version: str | None) -> Detail:
-    return (("none", False),) if version is None else ((version, True),)
+def _shown_value(value: str | None) -> Detail:
+    """A value of the profile as a code span piece, or `none` as plain text when it is not set."""
+    return (("none", False),) if value is None else ((value, True),)
 
 
 def _tool_items(cfg: Config, base: Config, profile: str) -> list[Item]:
-    """The [tool] table at both sides: a checksum changed or removed for the same version, and a
-    version changed, added or removed."""
+    """The [tool] table at both sides: a checksum removed (whatever the version, also with [tool]
+    gone) or changed for the same version, and a version changed, added or removed."""
     items: list[Item] = []
     was, now = base.get("tool.version"), cfg.get("tool.version")
     old_sum, new_sum = base.get("tool.sha256"), cfg.get("tool.sha256")
-    if was is not None and was == now and old_sum is not None and new_sum != old_sum:
+    same_version = was is not None and was == now
+    if old_sum is not None and (new_sum is None or (same_version and new_sum != old_sum)):
         change = f"{old_sum}->{new_sum or 'none'}"
-        detail = (("tool sha256 of version ", False), (was, True), (f" changed: {change}", False))
+        detail = _plain("tool sha256 of version ") + _shown_value(was) + _plain(" changed: ")
+        detail += _shown_value(old_sum) + _plain("->") + _shown_value(new_sum)
         items.append(Item("tool-checksum-changed", profile, (change,), detail))
     if was != now or (base.get("tool") is None) != (cfg.get("tool") is None):
         change = f"{'none' if was is None else was}->{'none' if now is None else now}"
-        detail = _plain("tool version ") + _shown_version(was) + _plain(" -> ") + _shown_version(now)
+        detail = _plain("tool version ") + _shown_value(was) + _plain(" -> ") + _shown_value(now)
         items.append(Item("tool-version-changed", profile, (change,), detail))
     return items
 
@@ -472,13 +510,27 @@ def _measured_items(cfg: Config, base: Config, universe: set[str], moves: dict[s
 
 
 def _model(cfg: Config, commit: str, side: BaseSide, checked: CheckedPolicy, today: date) -> list[Item]:
-    """The weakening and the info items of the policy model; a git failure raises ReportError."""
+    """The weakening and the info items of the policy model. The universe is every file walked under
+    the folders of both sides (a folder only the merge base lists and that is gone from disk is left
+    out) and every file git sees as renamed to a path outside all of them. A git failure, or a folder
+    only the merge base lists that cannot be walked, raises ReportError."""
     base = side.cfg
     listed = {normalize(folder) for folder in _folders(cfg)}
     extra = [folder for folder in _folders(base) if normalize(folder) not in listed]
-    universe = {*checked.sets.walked_sources, *checked.sets.walked_tests, *walk(cfg.root, "source", extra, [])}
+    present = [folder for folder in extra if exists_exact(cfg.root, normalize(folder), folder=True)]
+    try:
+        walked = walk(cfg.root, BASE_FOLDER, present)
+    except ConfigError as exc:
+        raise ReportError(str(exc)) from None
+    universe = {*checked.sets.walked_sources, *checked.sets.walked_tests, *walked}
     folders = list(dict.fromkeys([*_folders(cfg), *_folders(base)]))
-    moves = _moves(cfg.root, commit, folders, universe)
+    renames = renames_since(cfg.root, commit, ["."])
+    universe |= {
+        path
+        for path in renames
+        if path not in universe and root_of(path, folders) is None and exists_exact(cfg.root, path)
+    }
+    moves = _moves(cfg.root, commit, folders, universe, renames)
     items = _zone_items(base, side.lines, checked, moves, today)
     items += _measured_items(cfg, base, universe, moves)
     items += _policy_items(cfg, base, side.lines, checked, moves)
@@ -486,15 +538,16 @@ def _model(cfg: Config, commit: str, side: BaseSide, checked: CheckedPolicy, tod
     return items
 
 
-def _file_items(cfg: Config, commit: str, side: BaseSide) -> list[Item]:
+def _file_items(cfg: Config, commit: str, side: BaseSide) -> tuple[list[Item], str | None]:
     """The policy files that changed since `commit`: the profile, the current policy files and the
-    names of the policy files at the merge base, as git counts their lines; an untracked one counts
-    all its lines as added. A git failure, or an untracked file that cannot be read, raises
-    ReportError."""
+    names of the policy files at the merge base, as git counts their lines; the lines of an
+    untracked file are added to what git counts for its path (a file removed from the index but kept
+    on disk is +N/-N). An untracked link is one added line and is never followed, and an untracked
+    entry that is no regular file is left out. Returns the items and, when an untracked file cannot
+    be read, the first such problem, which keeps the other items. A git failure raises ReportError."""
     names = [side.profile] if side.profile is not None else []
     names += [cfg.get(key) for key in POLICY_FILES if cfg.get(key) is not None]
-    if side.cfg is not None:
-        names += [side.cfg.get(key) for key in POLICY_FILES if side.cfg.get(key) is not None]
+    names += side.policy_files()
     wanted = list(dict.fromkeys(names))
     rows = [row for row in numstat_since(cfg.root, commit, wanted) if row[2] in wanted]
     binary = {path for added, deleted, path in rows if added is None or deleted is None}
@@ -506,17 +559,27 @@ def _file_items(cfg: Config, commit: str, side: BaseSide) -> list[Item]:
             total[1] += deleted
     for path in sorted(binary):
         counts[path] = list(binary_counts_since(cfg.root, commit, path))
+    problem = None
     for path in untracked_under(cfg.root, wanted):
-        if path in wanted and path not in counts:
+        file = cfg.root / path
+        if path not in wanted:
+            continue
+        if is_link(str(file)):
+            added = 1
+        elif not os.path.isfile(file):
+            continue
+        else:
             try:
-                counts[path] = [count_file_lines(cfg.root / path), 0]
+                added = count_file_lines(file)
             except OSError as exc:
-                raise ReportError(f"{path}: cannot read: {exc.strerror or exc}") from None
+                problem = problem or f"{path}: cannot read: {exc.strerror or exc}"
+                continue
+        counts.setdefault(path, [0, 0])[0] += added
     items = []
     for path, (added, deleted) in counts.items():
         change = f"+{added}/-{deleted}"
         items.append(Item("policy-file-changed", path, (change,), _plain(f"{change} lines")))
-    return items
+    return items, problem
 
 
 def _markdown(ref: str, commit: str | None, reason: str | None, items: list[Item], counts: dict[str, int]) -> list[str]:
@@ -555,7 +618,9 @@ def _publish(rep: Report, ref: str, commit: str | None, reason: str | None, item
         "info": counts["info"],
     }
     rep.md += _markdown(ref, commit, reason, items, counts)
-    if counts["weakening"]:
+    if reason is not None:  # only info items then: one annotation of this section at most
+        rep.annotate("warning", TITLE, f"policy changes not evaluated: {one_line(reason)}")
+    elif counts["weakening"]:
         weakening = [kind for kind, severity in KINDS if severity == "weakening" and kind in by_kind]
         shown = ", ".join(f"{kind} {by_kind[kind]}" for kind in weakening)
         rep.annotate("warning", TITLE, f"{counts['weakening']} weakening change(s): {shown}")
@@ -568,8 +633,8 @@ def _publish(rep: Report, ref: str, commit: str | None, reason: str | None, item
 def report(args: argparse.Namespace, cfg: Config, checked: CheckedPolicy, rep: Report, today: date) -> None:
     """Compare the policy at the merge base of --base with the checked current one into the section:
     its flags, data.changes, the subsection of the Markdown, the warning when a change weakens the
-    policy and the suffix of the verdict. The command line has set args.base_commit; base_inputs()
-    may have read the side of the merge base already."""
+    policy or when the model is not evaluated, and the suffix of the verdict. The command line has
+    set args.base_commit; base_inputs() may have read the side of the merge base already."""
     ref, commit = args.base, getattr(args, "base_commit", None)
     if commit is None:
         _publish(rep, ref, None, f"no merge-base with {ref}", [])
@@ -578,7 +643,9 @@ def report(args: argparse.Namespace, cfg: Config, checked: CheckedPolicy, rep: R
     reason = side.reason
     items: list[Item] = []
     try:
-        items += _file_items(cfg, commit, side)
+        found, problem = _file_items(cfg, commit, side)
+        items += found
+        reason = reason or problem
     except ReportError as exc:
         reason = reason or str(exc)
     if reason is None:

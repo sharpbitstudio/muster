@@ -6,6 +6,7 @@ folders, and the object ids that work-tree files would get."""
 
 from __future__ import annotations
 
+import argparse
 import os
 import re
 import subprocess
@@ -157,6 +158,14 @@ def ref_problem(ref: str) -> str | None:
     if "\0" in ref:
         return "has a NUL"
     return None
+
+
+def ref_argument(text: str) -> str:
+    """The argparse type of --base: a ref git could read as an option, or an empty one, is a usage error."""
+    problem = ref_problem(text)
+    if problem:
+        raise argparse.ArgumentTypeError(f"the ref {text!r} {problem}")
+    return text
 
 
 # The pathspec variables beside GIT_LITERAL_PATHSPECS, which --literal-pathspecs sets: git refuses
@@ -341,14 +350,15 @@ def _tree_entries(out: bytes) -> list[tuple[bytes, bytes, bytes]]:
 
 def blob_at(repo: Path, commit: str, path: str) -> bytes | None:
     """The content of the regular file `path` at `commit` as git stores it, or None when the commit
-    has no entry of exactly that path (an entry under a folder of another spelling is none). `path`
-    is relative to `repo`, which may be a subfolder of the work tree, and a literal pathspec. A
-    link, a folder or a submodule at `path` raises ReportError."""
+    has no entry of exactly that path, compared as the bytes os.fsencode() gives (an entry under a
+    folder of another spelling is none). `path` is relative to `repo`, which may be a subfolder of
+    the work tree, and a literal pathspec. A link, a folder or a submodule at `path` raises
+    ReportError."""
     try:
         listed = _literal_git_bytes(repo, "ls-tree", "-z", commit, "--", path)
     except OSError as exc:
         raise ReportError(f"git ls-tree could not run: {exc.strerror or exc}") from exc
-    wanted = path.encode("utf-8")
+    wanted = os.fsencode(path)  # the bytes git got: a name that is not UTF-8 keeps its own bytes
     found = [(mode, oid) for mode, oid, name in _tree_entries(listed) if name == wanted]
     if not found:
         return None
@@ -417,10 +427,11 @@ def renames_since(repo: Path, commit: str, folders: list[str]) -> dict[str, str]
 
 
 def _c_quote(path: str) -> bytes:
-    """`path` as one line that git reads back whole: in double quotes, its UTF-8 bytes with `\\`,
-    `"` and every byte below 0x20 or equal to 0x7f as a three-digit octal escape."""
+    """`path` as one line that git reads back whole: in double quotes, its bytes on the file system
+    (os.fsencode(), so a name that is not UTF-8 keeps its own bytes) with `\\`, `"` and every byte
+    below 0x20 or equal to 0x7f as a three-digit octal escape."""
     out = bytearray(b'"')
-    for byte in path.encode("utf-8"):
+    for byte in os.fsencode(path):
         out += b"\\%03o" % byte if byte < 0x20 or byte == 0x7F or byte in b'\\"' else bytes((byte,))
     return bytes(out + b'"')
 

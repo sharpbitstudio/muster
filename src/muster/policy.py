@@ -20,8 +20,8 @@ from pathlib import Path
 
 from muster import __version__, changes
 from muster.adapters import strict_json
-from muster.config import SHA256, Config, ConfigError, named_files, require
-from muster.gitio import records, ref_problem
+from muster.config import POLICY_FILES, SHA256, Config, ConfigError, named_files, require
+from muster.gitio import records, ref_argument
 from muster.paths import SourceSets, exists_exact, resolve_glob, same_file, source_sets
 from muster.report import FatalError, Report, ReportError, json_text, md_path, write_json
 from muster.zones import Classification, Names, Targets, classify, target_files, target_violations, zone_sort_key
@@ -40,15 +40,6 @@ class PolicyError(FatalError):
     kind = "policy"
 
 
-def _ref_argument(text: str) -> str:
-    """The argparse type of --base, as coverage.ref_argument, which this module cannot import: a ref
-    git could read as an option, or an empty one, is a usage error."""
-    problem = ref_problem(text)
-    if problem:
-        raise argparse.ArgumentTypeError(f"the ref {text!r} {problem}")
-    return text
-
-
 def arguments(parser: argparse.ArgumentParser) -> None:
     parser.add_argument(
         "--snapshot",
@@ -61,7 +52,7 @@ def arguments(parser: argparse.ArgumentParser) -> None:
     parser.add_argument(
         "--base",
         metavar="REF",
-        type=_ref_argument,
+        type=ref_argument,
         help="ref for the policy changes (the policy at the merge-base against the working tree)",
     )
 
@@ -88,7 +79,7 @@ def snapshot_name(args: argparse.Namespace, cfg: Config) -> str:
 
 def _policy_files(cfg: Config) -> list[tuple[str, str]]:
     """(key, configured path) of every policy file the profile names."""
-    return [(key, cfg.get(key)) for key in changes.POLICY_FILES if cfg.get(key) is not None]
+    return [(key, cfg.get(key)) for key in POLICY_FILES if cfg.get(key) is not None]
 
 
 def inputs(cfg: Config) -> list[tuple[str, Path]]:
