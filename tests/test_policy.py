@@ -378,13 +378,14 @@ class BaseOptionTest(PolicyCase):
         self.assertEqual((self.work / "zones.tsv").read_bytes(), ZONES.encode("utf-8"))
         self.assertTrue(self.snapshot.is_file())
 
-    def test_invalid_policy_with_base_is_not_compared(self):
+    def test_invalid_policy_is_not_compared_and_has_no_changes(self):
         self.unclassify()
-        with mock.patch.object(changes, "report") as report:
-            code, env = self.envelope("--base", "main")
-        self.assertEqual((code, env["error"]["kind"]), (2, "policy"))
-        self.assertNotIn("changes", env["sections"][0]["data"])
-        report.assert_not_called()
+        for options in ((), ("--base", "main")):
+            with self.subTest(options=options), mock.patch.object(changes, "report") as report:
+                code, env = self.envelope(*options)
+                self.assertEqual((code, env["error"]["kind"]), (2, "policy"))
+                self.assertEqual(env["sections"][0]["data"], {"changes": None})
+                report.assert_not_called()
 
 
 class ZoneListOutputTest(PolicyCase):

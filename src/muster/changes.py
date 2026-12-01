@@ -287,12 +287,16 @@ def base_inputs(args: argparse.Namespace, cfg: Config) -> tuple[list[tuple[str, 
 
 def _kept(root: Path, path: str, *, folder: bool = False) -> bool:
     """Whether an input of the profile at the merge base is kept: anything at `path` with exactly
-    its name, or a folder there; also when a folder on the way cannot be listed."""
+    its name, or a folder there; also when a folder on the way cannot be listed. One that the exact
+    lookup does not find is kept when the system still finds it under any spelling (another case on
+    Windows): anything there (os.path.lexists()), or a folder (os.path.isdir())."""
     try:
         present = present_exact(root, path, strict=True)
     except OSError:
         return True
-    return present and (not folder or exists_exact(root, path, folder=True))
+    if not present:
+        return os.path.isdir(root / path) if folder else os.path.lexists(root / path)
+    return not folder or exists_exact(root, path, folder=True)
 
 
 def in_classification(cfg: Config, path: str) -> bool:
@@ -339,7 +343,8 @@ def _moves(root: Path, commit: str, folders: list[str], universe: set[str], rena
     """Current path -> path at `commit` of each file found under another path: the `renames` git
     sees, then each untracked regular file of `universe` under `folders`, in sorted order, that has
     the object id of a file at `commit` under `folders` that `universe` no longer has and that is
-    not the old side of a rename; each such file pairs once."""
+    not the old side of a rename; each such file pairs once. An untracked file with the object id
+    of the file at its own path at `commit` did not move, and never pairs."""
     moves = dict(renames)
     loose = [
         path
@@ -349,14 +354,17 @@ def _moves(root: Path, commit: str, folders: list[str], universe: set[str], rena
     if not loose:
         return moves
     renamed = set(moves.values())
+    at_commit = tree_files(root, commit, folders)
     pool: dict[str, list[str]] = {}
-    for path, oid in sorted(tree_files(root, commit, folders).items()):
+    for path, oid in sorted(at_commit.items()):
         if path not in universe and path not in renamed:
             pool.setdefault(oid, []).append(path)
     if not pool:
         return moves
     ids = blob_ids(root, loose)
     for path in loose:
+        if at_commit.get(path) == ids[path]:  # unchanged at its own path
+            continue
         candidates = pool.get(ids[path])
         if candidates:
             moves[path] = candidates.pop(0)
@@ -414,10 +422,10 @@ def _policy_items(
     another file's move, is new: it has no path there."""
     items: list[Item] = []
     if "zones.critical" in lines:
-        current = set(zone_names(_current_lines(checked, "zones.critical")))
+        open_zones = set(zone_names(_current_lines(checked, "zones.critical")))
         critical = cfg.get("zones.critical")
         for zone in zone_names(lines["zones.critical"]):
-            if zone not in current:
+            if zone not in open_zones:
                 items.append(Item("zone-removed", critical, (zone,), _plain(f"zone {zone} removed")))
     if not _has(base, "zones.base"):
         return items
@@ -442,17 +450,17 @@ def _policy_items(
             detail = _plain("exemption extended from ") + dates + _moved(old)
             items.append(Item("exemption-extended", path, (change,), detail))
     targets = target_files(lines["mutation.targets"], old_base) if "mutation.targets" in lines else []
-    current = list(checked.target_files or ())
+    current_targets = list(checked.target_files or ())
     # The current classified file of each merge-base path; one at most, as base_path() never repeats one.
     holders = {at_base: path for path in checked.sets.sources if (at_base := base_path(path)) is not None}
-    listed = set(current)
+    listed = set(current_targets)
     for target in dict.fromkeys(targets):
         path = holders.get(target)
         if path is not None and path not in listed:
             detail = _plain("no longer a mutation target") + _moved(target if path != target else None)
             items.append(Item("mutation-target-removed", path, ("target",), detail))
     known = set(targets)
-    for path in current:
+    for path in current_targets:
         if base_path(path) not in known:
             detail = _plain("a new mutation target") + _moved(moves.get(path))
             items.append(Item("mutation-target-added", path, ("target",), detail))
@@ -511,13 +519,14 @@ def _shown_value(value: str | None) -> Detail:
 
 def _tool_items(cfg: Config, base: Config, profile: str) -> list[Item]:
     """The [tool] table at both sides: a checksum removed (whatever the version, also with [tool]
-    gone) or changed for the same version (unset at both sides included), and a version changed,
-    added or removed, or the table added or removed without a version."""
+    gone) or changed, unless today names another version (a version unset at both sides or removed
+    today included), and a version changed, added or removed, or the table added or removed without
+    a version."""
     items: list[Item] = []
     was, now = base.get("tool.version"), cfg.get("tool.version")
     old_sum, new_sum = base.get("tool.sha256"), cfg.get("tool.sha256")
     same_version = was == now
-    if old_sum is not None and (new_sum is None or (same_version and new_sum != old_sum)):
+    if old_sum is not None and (new_sum is None or (new_sum != old_sum and (same_version or now is None))):
         change = f"{old_sum}->{new_sum or 'none'}"
         detail = _plain("tool sha256 of version ") + _shown_value(was) + _plain(" changed: ")
         detail += _shown_value(old_sum) + _plain("->") + _shown_value(new_sum)
@@ -560,17 +569,23 @@ def _unreadable(root: Path, exc: OSError) -> str:
 def _model(cfg: Config, commit: str, side: BaseSide, checked: CheckedPolicy, today: date) -> list[Item]:
     """The weakening and the info items of the policy model. The universe is every file walked under
     the folders of both sides (a folder only the merge base lists and that is gone from disk is left
-    out) and every file git sees as renamed to a path outside all of them. A git failure, or a folder
-    only the merge base lists that cannot be walked or that a folder on its way hides, raises
-    ReportError."""
+    out, as is a dangling link or a file there) and every file git sees as renamed to a path outside
+    all of them. A git failure, or a folder only the merge base lists that cannot be walked, that a
+    folder on its way hides or that is a link that cannot be followed, raises ReportError."""
     base = side.cfg
     listed = {normalize(folder) for folder in _folders(cfg)}
     extra = [folder for folder in _folders(base) if normalize(folder) not in listed]
     present = []
     for folder in extra:
         try:
-            if present_exact(cfg.root, folder, strict=True) and exists_exact(cfg.root, folder, folder=True):
+            if not present_exact(cfg.root, folder, strict=True):
+                continue
+            if exists_exact(cfg.root, folder, folder=True):
                 present.append(folder)
+                continue
+            os.stat(cfg.root / folder)  # no folder: only a link that cannot be followed raises here
+        except (FileNotFoundError, NotADirectoryError):  # a dangling link, or a link through a file
+            continue
         except OSError as exc:
             raise ReportError(_unreadable(cfg.root, exc)) from None
     try:
@@ -599,7 +614,8 @@ def _file_items(cfg: Config, commit: str, side: BaseSide) -> tuple[list[Item], s
     untracked file are added to what git counts for its path (a file removed from the index but kept
     on disk is +N/-N). An untracked link is one added line and is never followed, and an untracked
     entry that is no regular file is left out. Returns the items and, when an untracked file cannot
-    be read, the first such problem, which keeps the other items. A git failure raises ReportError."""
+    be read or git fails to count the lines of a binary file, the first such problem, which keeps the
+    other items; that path gets none. A failure of `git diff --numstat` raises ReportError."""
     names = [side.profile] if side.profile is not None else []
     names += [cfg.get(key) for key in POLICY_FILES if cfg.get(key) is not None]
     names += side.policy_files()
@@ -612,12 +628,17 @@ def _file_items(cfg: Config, commit: str, side: BaseSide) -> tuple[list[Item], s
             total = counts.setdefault(path, [0, 0])
             total[0] += added
             total[1] += deleted
-    for path in sorted(binary):
-        counts[path] = list(binary_counts_since(cfg.root, commit, path))
     problem = None
+    failed: set[str] = set()
+    for path in sorted(binary):
+        try:
+            counts[path] = list(binary_counts_since(cfg.root, commit, path))
+        except ReportError as exc:
+            problem = problem or str(exc)
+            failed.add(path)
     for path in untracked_under(cfg.root, wanted):
         file = cfg.root / path
-        if path not in wanted:
+        if path not in wanted or path in failed:
             continue
         if is_link(str(file)):
             added = 1

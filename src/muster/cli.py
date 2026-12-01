@@ -21,10 +21,11 @@ far as they can be found. These best-effort checks do not refuse what only a com
 the JUnit files of tests.results (a glob); and the fallback in src/__main__.py, for an older Python
 or a broken install, writes --json-out without any check. Once that holds, the outputs that must not
 outlive a failed run are removed before the command does anything else, and those removed when the
-run fails go on any exit 2 or 3. With `policy --base`, the policy files and the source and test
-folders that the profile at the merge base names count as inputs and folders as well: also when the
-current profile fails its check, and after a failed parse as far as the repository and the merge
-base of the last --base read from argv can be found.
+run fails go on any exit 2 or 3. With `policy --base`, the profile at the merge base, the policy
+files it names and its source and test folders count as inputs and folders as well: also when the
+current profile fails its check, and after a failed parse for the merge base of each usable --base
+ref read from argv (not empty, no option to git, no NUL), as far as the repository and that merge
+base can be found.
 """
 
 from __future__ import annotations

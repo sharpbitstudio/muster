@@ -1328,6 +1328,15 @@ class BaseProfileInputTest(SpellingCase):
             with self.subTest(row=row):
                 self.assert_refused("--json-out", target, message, given=self.spelling(row, target))
 
+    def test_policy_file_of_the_merge_base_renamed_to_another_case(self):
+        old, new = self.repo / "policy" / "zones.txt", self.repo / "policy" / "Zones.txt"
+        if not os.path.exists(self.repo / "policy" / "ZONES.TXT"):
+            self.skipTest("the file system tells names apart by case")
+        os.replace(old, new)
+        message = "is the policy file policy/zones.txt of the profile at the merge base"
+        self.assert_refused("--json-out", new, message)
+        self.assertEqual(sorted(os.listdir(self.repo / "policy")), ["Zones.txt", "critical.txt", "standard.txt"])
+
     def test_spellings_under_a_folder_of_the_profile_at_the_merge_base(self):
         for kind, folder in (("source", "lib/src"), ("test", "lib/test")):
             target = self.repo / folder / f"{kind}-out.json"
