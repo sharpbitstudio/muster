@@ -17,7 +17,7 @@ from datetime import date
 from pathlib import Path
 from unittest import mock
 
-from muster import __version__, cli, policy
+from muster import __version__, changes, cli, policy
 from muster.config import Config, ConfigError, load
 from muster.policy import (
     PolicyError,
@@ -171,6 +171,7 @@ class ValidPolicyTest(PolicyCase):
                 "zones": {"Z1": 1, "Z2": 1},
                 "exemptions": [{"path": f"{BASE}/auth/Token.java", "until": "2026-05-30"}],
                 "mutation_targets": None,
+                "changes": None,
             },
         )
         self.assertEqual(section["verdict_text"], VERDICT.strip())
@@ -288,10 +289,12 @@ class ProfileTest(PolicyCase):
         self.assertEqual(code, 2)
         self.assertEqual(env["error"], {"kind": "config", "message": "muster.toml: missing key zones.critical"})
 
-    def test_base_option_does_not_exist(self):
-        code, _, err = self.policy("--base", "origin/main")
-        self.assertEqual(code, 2)
-        self.assertIn("unrecognized arguments: --base origin/main", err)
+    def test_base_ref_that_git_could_read_as_an_option(self):
+        for ref in ("-x", ""):
+            with self.subTest(ref=ref):
+                code, _, err = self.policy(f"--base={ref}")
+                self.assertEqual(code, 2)
+                self.assertIn(f"the ref {ref!r} ", err)
 
     def test_root_folder_that_does_not_exist(self):
         self.write("muster.toml", PROFILE.replace('roots = ["src/main/java"]', 'roots = ["src/main/java", "lib/src"]'))
@@ -360,6 +363,28 @@ class ProfileTest(PolicyCase):
                 code, env = self.envelope("--snapshot")
                 self.assertEqual((code, env["error"]["kind"]), (2, "config"))
                 self.assertEqual(env["error"]["message"][: len(message) + 13], f"muster.toml: {message}")
+
+
+class BaseOptionTest(PolicyCase):
+    """--base compares a valid policy with the one at the merge base (tests/test_changes.py)."""
+
+    def test_without_base_nothing_of_the_comparison_shows(self):
+        options = ("--json-out", "out.json", "--summary-file", "summary.md", "--zones-out", "zones.tsv", "--snapshot")
+        self.assertEqual(self.policy(*options), (0, VERDICT, ""))
+        env = self.read_json(self.work / "out.json")
+        self.assertEqual((env["sections"][0]["data"]["changes"], env["flags"], env["base"]), (None, [], None))
+        summary = (self.work / "summary.md").read_text(encoding="utf-8")
+        self.assertTrue(summary.endswith(f"| `{BASE}/auth/Token.java` | 2026-05-30 |\n\n"), summary)
+        self.assertEqual((self.work / "zones.tsv").read_bytes(), ZONES.encode("utf-8"))
+        self.assertTrue(self.snapshot.is_file())
+
+    def test_invalid_policy_with_base_is_not_compared(self):
+        self.unclassify()
+        with mock.patch.object(changes, "report") as report:
+            code, env = self.envelope("--base", "main")
+        self.assertEqual((code, env["error"]["kind"]), (2, "policy"))
+        self.assertNotIn("changes", env["sections"][0]["data"])
+        report.assert_not_called()
 
 
 class ZoneListOutputTest(PolicyCase):
