@@ -9,6 +9,7 @@ Non-ASCII characters are built at run time with chr().
 import contextlib
 import os
 import subprocess
+import sys
 import tempfile
 import unittest
 from pathlib import Path
@@ -1066,6 +1067,18 @@ class BlobIdsTest(TreeRepoCase):
         self.assertIn("Key Parser.java", names)
         expected = self.object_id(f"{base}:{ENGINE}")
         self.assertEqual(blob_ids(self.repo, names), dict.fromkeys(names, expected))
+
+    def test_from_a_subfolder_whose_name_is_not_utf8(self):
+        if not sys.platform.startswith("linux"):
+            self.skipTest("a Linux file name keeps any byte")
+        folder = self.repo / os.fsdecode(b"app" + bytes([0xFF]))
+        try:
+            self.write(folder, "One.java", "one\n")
+        except OSError:  # a file system that takes only UTF-8 names
+            self.skipTest("the file system refuses the name")
+        head = self.commit_all(self.repo, "odd folder")
+        expected = self.object_id(f"{head}:{folder.name}/One.java")
+        self.assertEqual(blob_ids(folder, ["One.java"]), {"One.java": expected})
 
     def test_count_of_object_ids_must_match(self):
         with mock.patch("muster.gitio._literal_git_bytes", side_effect=[b"\n", b"1234abcd\n"]):

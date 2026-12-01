@@ -596,29 +596,34 @@ def _arm_scanned(inv: Invocation) -> None:
         inputs, walked = _scanned_inputs(words)
         _refuse_profile_clashes(inv, named, repo, value, default=True, inputs=inputs, walked=walked)
         if _scan_command(words) == "policy":
-            _refuse_scanned_base(inv, named, repo, value, _scan_option(words, "--base"))
+            _refuse_scanned_base(inv, named, repo, value, _scan_values(words, "--base"))
     _arm(inv, json_out, summary)
 
 
-def _refuse_scanned_base(inv: Invocation, named: Inputs, repo: str | None, value: str, ref: str | None) -> None:
+def _refuse_scanned_base(
+    inv: Invocation, named: Inputs, repo: str | None, value: str, refs: list[str | None]
+) -> None:
     """After a failed parse of `policy`: refuse an output that is a file, or is under a folder, that
-    the profile at the merge base of the --base `ref` read from argv names (changes.base_inputs()),
-    as far as the repository and the merge base can be found: exit 2, and nothing is removed or
-    written. A ref that git could read as an option, a NUL in `repo` or `value`, no repository or no
-    merge base give nothing. A path that cannot be resolved is no clash. Only a UsageError is raised."""
-    if ref is None or ref_problem(ref) or "\0" in value or "\0" in (repo or ""):
+    the profile at the merge base of a --base ref read from argv names (changes.base_inputs()), for
+    each of `refs` in turn, as far as the repository and the merge base can be found: exit 2, and
+    nothing is removed or written. An occurrence without a value and a repeated ref are skipped; a
+    ref that git could read as an option, a NUL in `repo` or `value`, no repository or no merge base
+    give nothing. A path that cannot be resolved is no clash. Only a UsageError is raised."""
+    usable = [ref for ref in dict.fromkeys(refs) if ref is not None and not ref_problem(ref)]
+    if not usable or "\0" in value or "\0" in (repo or ""):
         return
     try:
         root = _repo_root(repo)
     except UsageError:  # the folder cannot be resolved
         return
-    commit = _merge_base(root, ref)
-    if commit is None:
-        return
     empty = Config(root, config_path(root, value), {})
-    files, folders = changes.base_inputs(argparse.Namespace(base=ref, base_commit=commit), empty)
-    _refuse_clashes(inv, named, files, best_effort=True)
-    _refuse_under_folders(inv, named, empty, folders, best_effort=True)
+    for ref in usable:
+        commit = _merge_base(root, ref)
+        if commit is None:
+            continue
+        files, folders = changes.base_inputs(argparse.Namespace(base=ref, base_commit=commit), empty)
+        _refuse_clashes(inv, named, files, best_effort=True)
+        _refuse_under_folders(inv, named, empty, folders, best_effort=True)
 
 
 def run_version(args: argparse.Namespace, inv: Invocation) -> int:

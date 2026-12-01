@@ -441,14 +441,14 @@ def blob_ids(repo: Path, paths: list[str]) -> dict[str, str]:
     which may be a subfolder of the work tree: `git hash-object --stdin-paths` with the checkout
     filters, so a CRLF copy of an LF file under `text=auto` gets the id of the LF blob. git reads
     those paths from the top of the work tree, so it runs there, each path behind the prefix of
-    `repo`. One id per path, in order; another count raises ReportError. Without paths there are
-    none, and git does not run."""
+    `repo`: the prefix keeps its bytes on the file system (os.fsdecode()), and the top is reached
+    from the real path of `repo`, so that `..` never climbs out of a link. One id per path, in
+    order; another count raises ReportError. Without paths there are none, and git does not run."""
     if not paths:
         return {}
     try:
-        prefix = _literal_git_bytes(repo, "rev-parse", "--show-prefix").decode("utf-8", "replace")
-        prefix = prefix.removesuffix("\n")
-        top = repo.joinpath(*[".."] * prefix.count("/"))
+        prefix = os.fsdecode(_literal_git_bytes(repo, "rev-parse", "--show-prefix").removesuffix(b"\n"))
+        top = Path(os.path.realpath(repo)).joinpath(*[".."] * prefix.count("/"))
         lines = b"".join(_c_quote(prefix + path) + b"\n" for path in paths)
         out = _literal_git_bytes(top, "hash-object", "--stdin-paths", stdin=lines).decode("ascii", "replace")
     except OSError as exc:
