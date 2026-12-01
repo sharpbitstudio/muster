@@ -109,7 +109,8 @@ class GitRepoCase(unittest.TestCase):
     def make_repo(self, name: str = "repo") -> Path:
         repo = self.root / name
         repo.mkdir()
-        self.run_git(repo, "init", "-q", "-b", "main")
+        self.run_git(repo, "init", "-q")
+        self.run_git(repo, "symbolic-ref", "HEAD", "refs/heads/main")
         return repo
 
     def commit(self, repo: Path, message: str) -> str:
@@ -922,6 +923,19 @@ class BlobAtTest(TreeRepoCase):
                 with self.assertRaises(ReportError) as caught:
                     blob_at(self.repo, self.base, ENGINE)
                 self.assertTrue(str(caught.exception).startswith("git ls-tree gave an unexpected record: "))
+
+    def test_name_that_is_not_utf8(self):
+        if os.name == "nt":
+            self.skipTest("a Windows file name is Unicode")
+        name = os.fsdecode(b"Key" + bytes([0xFF]) + b".java")
+        try:
+            (self.repo / name).write_bytes(b"one\n")
+        except OSError:  # a file system that takes only UTF-8 names (APFS, say)
+            self.skipTest("the file system refuses the name")
+        self.run_git(self.repo, "add", "-A")
+        head = self.commit(self.repo, "odd name")
+        self.assertEqual(blob_at(self.repo, head, name), b"one\n")
+        self.assertEqual(blob_ids(self.repo, [name]), {name: self.object_id(f"{head}:{name}")})
 
     def test_path_relative_to_a_subfolder(self):
         self.write(self.repo / "app", ENGINE, "inner\n")

@@ -32,8 +32,7 @@ from pathlib import Path
 
 from muster.adapters import LONG_MAX, junit, long_number, strict_json
 from muster.config import Config, ConfigError, require
-from muster.coverage import ref_argument
-from muster.gitio import added_lines, diff_since, records, untracked_under
+from muster.gitio import added_lines, diff_since, records, ref_argument, untracked_under
 from muster.lang import Language, language_of
 from muster.paths import SourceSets, path_key, resolve_glob, source_sets
 from muster.report import ENVELOPE_SCHEMA_VERSION, Report, ReportError, code_span, md_path, one_line, shown_names

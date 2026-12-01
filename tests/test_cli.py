@@ -31,6 +31,12 @@ IDENTITY = (
 )
 
 
+def git_init(repo: Path) -> None:
+    """A new repository on branch main; `git init -b` needs git 2.28."""
+    for argv in (["init", "-q"], ["symbolic-ref", "HEAD", "refs/heads/main"]):
+        subprocess.run(["git", *argv], cwd=repo, check=True, capture_output=True)
+
+
 def version_envelope(code: int = 0, error=None, command="version") -> dict:
     return envelope(command, exit_code=code, error=error)
 
@@ -1010,7 +1016,7 @@ class AnalysisTest(CliCase):
         self.assertEqual(env["verdict"], "warn")
 
     def test_commit_in_a_repository(self):
-        subprocess.run(["git", "init", "-q", "-b", "main"], cwd=self.repo, check=True, capture_output=True)
+        git_init(self.repo)
         commit = ["git", *IDENTITY, "commit", "-q", "--allow-empty", "-m", "first"]
         subprocess.run(commit, cwd=self.repo, check=True, capture_output=True)
         head = subprocess.run(["git", "rev-parse", "HEAD"], cwd=self.repo, capture_output=True, check=True).stdout
@@ -1122,7 +1128,7 @@ class BaseTest(CliCase):
         return code, json.loads(out)
 
     def commit(self) -> str:
-        subprocess.run(["git", "init", "-q", "-b", "main"], cwd=self.repo, check=True, capture_output=True)
+        git_init(self.repo)
         commit = ["git", *IDENTITY, "commit", "-q", "--allow-empty", "-m", "first"]
         subprocess.run(commit, cwd=self.repo, check=True, capture_output=True)
         head = subprocess.run(["git", "rev-parse", "HEAD"], cwd=self.repo, capture_output=True, check=True).stdout
@@ -1163,71 +1169,9 @@ class BaseTest(CliCase):
         self.assertIsNone(envelope("coverage", exit_code=0)["base"])
 
 
-class BaseProfileInputTest(CliCase):
-    """policy --base: no output may be a policy file, or be under a source or test folder, that the
-    profile at the merge base names and that is still on disk; it is refused with exit 2 before
-    anything is removed or written."""
+class SpellingCase(CliCase):
+    """The spellings of one file: each row of ROWS is another name of it."""
 
-    APP = "src/main/java/org/example/app"
-    PROFILE = (
-        'schema = 1\n\n[source]\nroots = ["src/main/java"]\ninclude = ["**/*.java"]\n\n'
-        f'[zones]\nbase = "{APP}"\ncritical = "policy/critical.txt"\nstandard = "policy/standard.txt"\n'
-    )
-    CRITICAL = b"# Zone 1: money.\nbilling/**\n"
-
-    def setUp(self):
-        super().setUp()
-        base = self.PROFILE.replace('"src/main/java"]', '"src/main/java", "lib/src"]')
-        self.config.write_bytes(base.replace("critical.txt", "zones.txt").encode("ascii"))
-        for path, content in (
-            ("policy/zones.txt", self.CRITICAL), ("policy/standard.txt", b"codec/*\n"),
-            (f"{self.APP}/billing/Ledger.java", b"class Ledger {}\n"),
-            (f"{self.APP}/codec/Parser.java", b"class Parser {}\n"),
-            ("lib/src/org/example/Util.java", b"class Util {}\n"),
-        ):  # fmt: skip
-            (self.repo / path).parent.mkdir(parents=True, exist_ok=True)
-            (self.repo / path).write_bytes(content)
-        for argv in (["init", "-q", "-b", "main"], ["add", "-A"], ["commit", "-q", "-m", "first"]):
-            subprocess.run(["git", *IDENTITY, *argv], cwd=self.repo, check=True, capture_output=True)
-        self.config.write_bytes(self.PROFILE.encode("ascii"))  # policy/zones.txt and lib/src stay on disk
-        (self.repo / "policy/critical.txt").write_bytes(self.CRITICAL)
-
-    def assert_refused(self, option: str, target: Path, message: str) -> None:
-        before = target.read_bytes() if target.exists() else None
-        code, _, err = self.run_main("--repo", str(self.repo), "policy", "--base", "main", option, str(target))
-        self.assertEqual(code, 2, err)
-        self.assertIn(f"error: {option} {target} {message}\n", err)
-        self.assertEqual(target.read_bytes() if target.exists() else None, before)
-        self.assertEqual(os.listdir(self.work), [])
-
-    def test_output_is_a_policy_file_of_the_profile_at_the_merge_base(self):
-        target = self.repo / "policy" / "zones.txt"
-        message = "is the policy file policy/zones.txt of the profile at the merge base"
-        for option in ("--json-out", "--zones-out", "--summary-file"):
-            with self.subTest(option=option):
-                self.assert_refused(option, target, message)
-
-    def test_output_under_a_source_folder_of_the_profile_at_the_merge_base(self):
-        target = self.repo / "lib" / "src" / "out.json"
-        message = "is under the source folder lib/src of the profile at the merge base"
-        for option in ("--json-out", "--zones-out", "--summary-file"):
-            with self.subTest(option=option):
-                self.assert_refused(option, target, message)
-
-    def test_without_base_the_files_of_the_merge_base_are_no_inputs(self):
-        target = self.repo / "policy" / "zones.txt"
-        code, _, err = self.run_main("--repo", str(self.repo), "policy", "--zones-out", str(target))
-        self.assertEqual(code, 0, err)
-        self.assertNotEqual(target.read_bytes(), self.CRITICAL)
-
-
-class BaselineSpellingTest(CliCase):
-    """The tests command: no output may be its --baseline file or another output, however the two
-    are spelled; each spelling is refused with exit 2 before anything is removed or written."""
-
-    PROFILE = b'schema = 1\n\n[tests]\nresults = "build/test-results/TEST-*.xml"\n\n[output]\ndir = "build/muster"\n'
-    BASELINE = b'{"schema_version": 1}\n'
-    DEFAULT = "build/muster/tests.md"
     ROWS = (
         "a .. segment",
         "relative against absolute",
@@ -1243,12 +1187,6 @@ class BaselineSpellingTest(CliCase):
 
     def setUp(self):
         super().setUp()
-        self.config.write_bytes(self.PROFILE)
-        self.base = self.work / "data" / "base.json"
-        self.base.parent.mkdir()
-        self.base.write_bytes(self.BASELINE)
-        self.default = self.repo / self.DEFAULT
-        self.default.parent.mkdir(parents=True)
         self.links = self.root / "links"
         self.links.mkdir()
 
@@ -1291,6 +1229,140 @@ class BaselineSpellingTest(CliCase):
         if row == "a trailing space":  # dropped the same way
             return str(target) + " "
         raise AssertionError(row)
+
+
+class BaseProfileInputTest(SpellingCase):
+    """policy --base: no output may be a policy file, or be under a source or test folder, that the
+    profile at the merge base names and that is still on disk; it is refused with exit 2 before
+    anything is removed or written, also when the current profile fails its check and after a
+    failed parse of argv."""
+
+    APP = "src/main/java/org/example/app"
+    PROFILE = (
+        'schema = 1\n\n[source]\nroots = ["src/main/java"]\ninclude = ["**/*.java"]\n\n'
+        f'[zones]\nbase = "{APP}"\ncritical = "policy/critical.txt"\nstandard = "policy/standard.txt"\n'
+    )
+    CRITICAL = b"# Zone 1: money.\nbilling/**\n"
+    # The rows that name the policy file of the merge base: no trailing dot or space.
+    FILE_ROWS = SpellingCase.ROWS[:8]
+    # The rows that a key comparison catches for an output under a folder: not the UNC alias.
+    FOLDER_ROWS = tuple(row for row in FILE_ROWS if row != "a UNC path through the admin share")
+
+    def setUp(self):
+        super().setUp()
+        base = self.PROFILE.replace('"src/main/java"]', '"src/main/java", "lib/src"]\ntests = ["lib/test"]')
+        self.config.write_bytes(base.replace("critical.txt", "zones.txt").encode("ascii"))
+        for path, content in (
+            ("policy/zones.txt", self.CRITICAL), ("policy/standard.txt", b"codec/*\n"),
+            (f"{self.APP}/billing/Ledger.java", b"class Ledger {}\n"),
+            (f"{self.APP}/codec/Parser.java", b"class Parser {}\n"),
+            ("lib/src/org/example/Util.java", b"class Util {}\n"),
+            ("lib/test/org/example/UtilTest.java", b"class UtilTest {}\n"),
+        ):  # fmt: skip
+            (self.repo / path).parent.mkdir(parents=True, exist_ok=True)
+            (self.repo / path).write_bytes(content)
+        git_init(self.repo)
+        for argv in (["add", "-A"], ["commit", "-q", "-m", "first"]):
+            subprocess.run(["git", *IDENTITY, *argv], cwd=self.repo, check=True, capture_output=True)
+        self.config.write_bytes(self.PROFILE.encode("ascii"))  # policy/zones.txt and lib/ stay on disk
+        (self.repo / "policy/critical.txt").write_bytes(self.CRITICAL)
+
+    def assert_refused(self, option: str, target: Path, message: str, *extra: str, given: str = "") -> None:
+        """`option` names `target` (as `given`, else its absolute path) and is refused with `message`."""
+        given = given or str(target)
+        before = target.read_bytes() if target.exists() else None
+        argv = ["--repo", str(self.repo), "policy", "--base", "main", *extra, option, given]
+        code, _, err = self.run_main(*argv)
+        self.assertEqual(code, 2, err)
+        self.assertIn(f"error: {option} {given} {message}\n", err)
+        self.assertEqual(target.read_bytes() if target.exists() else None, before)
+        self.assertEqual(os.listdir(self.work), [])
+
+    def targets(self, kind: str, folder: str) -> tuple[tuple[Path, str], ...]:
+        """The policy file only the merge base names, and an output under a folder only it lists."""
+        whose = "of the profile at the merge base"
+        return (
+            (self.repo / "policy" / "zones.txt", f"is the policy file policy/zones.txt {whose}"),
+            (self.repo / folder / "out.json", f"is under the {kind} folder {folder} {whose}"),
+        )
+
+    def test_current_profile_that_fails_its_check(self):
+        rows = (
+            ("fails the schema", self.PROFILE + "bogus = 1\n"),
+            ("is not TOML", self.PROFILE + "[zones\n"),
+        )
+        for name, profile in rows:
+            self.config.write_bytes(profile.encode("ascii"))
+            for target, message in self.targets("source", "lib/src"):
+                with self.subTest(profile=name, target=target.name):
+                    self.assert_refused("--json-out", target, message)
+
+    def test_failed_parse_of_argv(self):
+        for extra in (("--no-such-option",), ("--summary-file=",)):
+            for target, message in self.targets("test", "lib/test"):
+                with self.subTest(extra=extra, target=target.name):
+                    self.assert_refused("--json-out", target, message, *extra)
+
+    def test_failed_parse_without_a_merge_base_or_a_usable_ref(self):
+        target = self.repo / "policy" / "zones.txt"
+        for ref in ("no-such-ref", "-main"):
+            with self.subTest(ref=ref):
+                argv = ["policy", "--no-such-option", f"--base={ref}", "--json-out", str(target)]
+                code, _, _ = self.run_main("--repo", str(self.repo), *argv)
+                self.assertEqual((code, self.read_json(target)["exit_code"]), (2, 2))
+
+    def test_spellings_of_a_policy_file_of_the_profile_at_the_merge_base(self):
+        target = self.repo / "policy" / "zones.txt"
+        message = "is the policy file policy/zones.txt of the profile at the merge base"
+        for row in self.FILE_ROWS:
+            with self.subTest(row=row):
+                self.assert_refused("--json-out", target, message, given=self.spelling(row, target))
+
+    def test_spellings_under_a_folder_of_the_profile_at_the_merge_base(self):
+        for kind, folder in (("source", "lib/src"), ("test", "lib/test")):
+            target = self.repo / folder / f"{kind}-out.json"
+            message = f"is under the {kind} folder {folder} of the profile at the merge base"
+            for row in self.FOLDER_ROWS:
+                with self.subTest(kind=kind, row=row):
+                    self.assert_refused("--json-out", target, message, given=self.spelling(row, target))
+
+    def test_output_is_a_policy_file_of_the_profile_at_the_merge_base(self):
+        target = self.repo / "policy" / "zones.txt"
+        message = "is the policy file policy/zones.txt of the profile at the merge base"
+        for option in ("--json-out", "--zones-out", "--summary-file"):
+            with self.subTest(option=option):
+                self.assert_refused(option, target, message)
+
+    def test_output_under_a_source_folder_of_the_profile_at_the_merge_base(self):
+        target = self.repo / "lib" / "src" / "out.json"
+        message = "is under the source folder lib/src of the profile at the merge base"
+        for option in ("--json-out", "--zones-out", "--summary-file"):
+            with self.subTest(option=option):
+                self.assert_refused(option, target, message)
+
+    def test_without_base_the_files_of_the_merge_base_are_no_inputs(self):
+        target = self.repo / "policy" / "zones.txt"
+        code, _, err = self.run_main("--repo", str(self.repo), "policy", "--zones-out", str(target))
+        self.assertEqual(code, 0, err)
+        self.assertNotEqual(target.read_bytes(), self.CRITICAL)
+
+
+class BaselineSpellingTest(SpellingCase):
+    """The tests command: no output may be its --baseline file or another output, however the two
+    are spelled; each spelling is refused with exit 2 before anything is removed or written."""
+
+    PROFILE = b'schema = 1\n\n[tests]\nresults = "build/test-results/TEST-*.xml"\n\n[output]\ndir = "build/muster"\n'
+    BASELINE = b'{"schema_version": 1}\n'
+    DEFAULT = "build/muster/tests.md"
+
+    def setUp(self):
+        super().setUp()
+        self.config.write_bytes(self.PROFILE)
+        self.base = self.work / "data" / "base.json"
+        self.base.parent.mkdir()
+        self.base.write_bytes(self.BASELINE)
+        self.default = self.repo / self.DEFAULT
+        self.default.parent.mkdir(parents=True)
 
     def assert_refused(self, argv: list[str], message: str) -> None:
         code, _, err = self.run_main("--repo", str(self.repo), *argv)
