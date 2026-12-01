@@ -3,7 +3,9 @@
 An invalid policy (a broken rule of the zone grammar, an unclassified package, a bad exemption or a
 bad mutation target) exits 2 with every violation reported, with or without --strict. A valid one
 can write the zone of every source file (--zones-out) and a snapshot of the classification set and
-the policy (--snapshot), which later commands compare with the state they measure.
+the policy (--snapshot), which later commands compare with the state they measure. With --base,
+a valid policy is also compared with the policy at the merge base (muster.changes): each change is
+a flag, never a violation.
 """
 
 from __future__ import annotations
@@ -16,10 +18,10 @@ from dataclasses import dataclass
 from datetime import date, datetime, timezone
 from pathlib import Path
 
-from muster import __version__
+from muster import __version__, changes
 from muster.adapters import strict_json
 from muster.config import SHA256, Config, ConfigError, named_files, require
-from muster.gitio import records
+from muster.gitio import records, ref_problem
 from muster.paths import SourceSets, exists_exact, resolve_glob, same_file, source_sets
 from muster.report import FatalError, Report, ReportError, json_text, md_path, write_json
 from muster.zones import Classification, Names, Targets, classify, target_files, target_violations, zone_sort_key
@@ -29,7 +31,6 @@ SNAPSHOT_SCHEMA = 1
 # The freshness reason of a command when the snapshot is not there.
 NO_SNAPSHOT = 'no snapshot: run "muster policy --snapshot" before the tests'
 REQUIRED = ("source.roots", "source.include", "zones.base", "zones.critical", "zones.standard")
-POLICY_FILES = ("zones.critical", "zones.standard", "zones.exemptions", "mutation.targets")
 _FROM_CONFIG = object()  # --snapshot without FILE; no file name given on the command line is it
 
 
@@ -37,6 +38,15 @@ class PolicyError(FatalError):
     """The policy files are missing, unreadable or break a rule."""
 
     kind = "policy"
+
+
+def _ref_argument(text: str) -> str:
+    """The argparse type of --base, as coverage.ref_argument, which this module cannot import: a ref
+    git could read as an option, or an empty one, is a usage error."""
+    problem = ref_problem(text)
+    if problem:
+        raise argparse.ArgumentTypeError(f"the ref {text!r} {problem}")
+    return text
 
 
 def arguments(parser: argparse.ArgumentParser) -> None:
@@ -48,6 +58,12 @@ def arguments(parser: argparse.ArgumentParser) -> None:
         help="write the snapshot of the sources and the policy here (default: policy.snapshot of the profile)",
     )
     parser.add_argument("--zones-out", metavar="FILE", help="write the zone of every source file here")
+    parser.add_argument(
+        "--base",
+        metavar="REF",
+        type=_ref_argument,
+        help="ref for the policy changes (the policy at the merge-base against the working tree)",
+    )
 
 
 def snapshot_path(args: argparse.Namespace, cfg: Config) -> Path | None:
@@ -72,7 +88,7 @@ def snapshot_name(args: argparse.Namespace, cfg: Config) -> str:
 
 def _policy_files(cfg: Config) -> list[tuple[str, str]]:
     """(key, configured path) of every policy file the profile names."""
-    return [(key, cfg.get(key)) for key in POLICY_FILES if cfg.get(key) is not None]
+    return [(key, cfg.get(key)) for key in changes.POLICY_FILES if cfg.get(key) is not None]
 
 
 def inputs(cfg: Config) -> list[tuple[str, Path]]:
@@ -457,12 +473,17 @@ def _write_snapshot(target: Path, name: str, sources: list[str], sources_hash: s
 
 
 def run(args: argparse.Namespace, cfg: Config, rep: Report) -> None:
-    """Classify the source files and check the policy files; the command line removes the snapshot
-    when the run fails."""
-    checked = check_policy(args, cfg, utc_today())
+    """Classify the source files and check the policy files, and with --base compare a valid policy
+    with the one at the merge base; the command line removes the snapshot when the run fails."""
+    today = utc_today()
+    checked = check_policy(args, cfg, today)
     if checked.violations:
         raise _invalid(rep, checked.violations)
     _passed(rep, checked.classification, checked.targets)
+    if getattr(args, "base", None) is None:
+        rep.data["changes"] = None
+    else:
+        changes.report(args, cfg, checked, rep, today)
     snapshot = snapshot_path(args, cfg)
     if args.zones_out is None and snapshot is None:
         return

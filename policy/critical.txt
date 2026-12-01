@@ -2,7 +2,7 @@
 # with the callers. One glob per line, relative to src; a zone header opens each zone.
 
 # Zone 1: the policy rules: zone grammar, line splitting, classification, exemptions and mutation targets.
-muster/{zones,globs,paths,policy,gitio}.py
+muster/{zones,globs,paths,policy,gitio,changes}.py
 
 # Zone 2: the contract with the callers: entry point, exit codes, the profile schema and the JSON envelope.
 muster/{cli,config,report,flags}.py

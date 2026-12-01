@@ -21,7 +21,8 @@ far as they can be found. These best-effort checks do not refuse what only a com
 the JUnit files of tests.results (a glob); and the fallback in src/__main__.py, for an older Python
 or a broken install, writes --json-out without any check. Once that holds, the outputs that must not
 outlive a failed run are removed before the command does anything else, and those removed when the
-run fails go on any exit 2 or 3.
+run fails go on any exit 2 or 3. With `policy --base`, the policy files and the source and test
+folders that the profile at the merge base names count as inputs and folders as well.
 """
 
 from __future__ import annotations
@@ -35,7 +36,7 @@ from collections.abc import Callable
 from dataclasses import dataclass, field
 from pathlib import Path
 
-from muster import __version__, coverage, diffs, duration, loc, mutation, policy, tests
+from muster import __version__, changes, coverage, diffs, duration, loc, mutation, policy, tests
 from muster.config import (
     DEFAULT_CONFIG,
     SECTIONS,
@@ -82,6 +83,7 @@ class _Parser(argparse.ArgumentParser):
 # (label, path, removed before the command runs, removed when the run ends with exit 2 or 3)
 Outputs = list[tuple[str, Path, bool, bool]]
 Inputs = list[tuple[str, Path]]  # (label, path)
+Folders = list[tuple[str, str]]  # (kind, repository-relative folder)
 # (label, path, appended to, the name messages give it: as typed, or repository-relative from the profile)
 Summary = tuple[str, Path, bool, str]
 
@@ -93,7 +95,9 @@ class Analysis:
     the profile is read: `inputs` names the files of the profile, every one the profile names by its
     path but the command's own outputs, `protected` the other repository files no output may be,
     and `outputs` its own output files with the error that keeps one from being named, raised once
-    the others are checked (none of them may raise)."""
+    the others are checked; `base_inputs` the files (label, path) and the source and test folders
+    (kind, folder) of the profile at the merge base of --base, which no output may be or be under
+    (none of them may raise)."""
 
     run: Callable[[argparse.Namespace, Config, Report], None]
     help: str
@@ -102,11 +106,20 @@ class Analysis:
     outputs: Callable[[argparse.Namespace, Config], tuple[Outputs, FatalError | None]] = lambda args, cfg: ([], None)
     protected: Callable[[argparse.Namespace, Config], Inputs] = lambda args, cfg: []
     option_inputs: Callable[[argparse.Namespace], Inputs] = lambda args: []
+    base_inputs: Callable[[argparse.Namespace, Config], tuple[Inputs, Folders]] = lambda args, cfg: ([], [])
 
 
 # Every analysis command protects the same repository files (policy.protected).
 ANALYSES: dict[str, Analysis] = {
-    "policy": Analysis(policy.run, policy.HELP, policy.arguments, policy.inputs, policy.outputs, policy.protected),
+    "policy": Analysis(
+        policy.run,
+        policy.HELP,
+        policy.arguments,
+        policy.inputs,
+        policy.outputs,
+        policy.protected,
+        base_inputs=changes.base_inputs,
+    ),
     "coverage": Analysis(
         coverage.run,
         coverage.HELP,
@@ -399,20 +412,29 @@ def _output_keys(path: Path) -> tuple[str, str]:
     return _real(path), path_key(os.path.join(os.path.realpath(path.parent), path.name))
 
 
-def _refuse_under_folders(inv: Invocation, named: Inputs, cfg: Config, *, best_effort: bool = False) -> None:
-    """Refuse an output under a folder of source.roots or source.tests, on every run alike: exit 2,
-    and nothing is removed or written. The paths are compared resolved, by their path_key()
-    (ignoring case and the extended-length prefix on Windows), so a link that leads into such a
-    folder counts, and so does a path inside one whose last part is a link. On a profile that failed
-    its check only the entries that listed_folders() keeps count. Each output is resolved and
-    compared in turn, so an earlier clash is refused before a later output can fail to resolve.
-    With `best_effort`, a folder or an output that cannot be resolved is left out."""
-    folders = [("source", folder) for folder in listed_folders(cfg, "source.roots")]
-    folders += [("test", folder) for folder in listed_folders(cfg, "source.tests")]
+def _refuse_under_folders(
+    inv: Invocation,
+    named: Inputs,
+    cfg: Config,
+    base_folders: Folders = (),
+    *,
+    best_effort: bool = False,
+) -> None:
+    """Refuse an output under a folder of source.roots or source.tests, on every run alike, or under
+    one of `base_folders` (kind, folder) of the profile at the merge base: exit 2, and nothing is
+    removed or written. The paths are compared resolved, by their path_key() (ignoring case and the
+    extended-length prefix on Windows), so a link that leads into such a folder counts, and so does
+    a path inside one whose last part is a link. On a profile that failed its check only the entries
+    that listed_folders() keeps count. Each output is resolved and compared in turn, so an earlier
+    clash is refused before a later output can fail to resolve. With `best_effort`, a folder or an
+    output that cannot be resolved is left out."""
+    folders = [("source", folder, "") for folder in listed_folders(cfg, "source.roots")]
+    folders += [("test", folder, "") for folder in listed_folders(cfg, "source.tests")]
+    folders += [(kind, folder, " of the profile at the merge base") for kind, folder in base_folders]
     resolved = []
-    for kind, folder in folders:
+    for kind, folder, whose in folders:
         try:
-            resolved.append((kind, folder, _real(cfg.root / folder)))
+            resolved.append((kind, f"{folder}{whose}", _real(cfg.root / folder)))
         except OSError:
             if not best_effort:
                 raise
@@ -636,11 +658,12 @@ def run_analysis(
         name = f"{cfg.output_dir}/{args.command}.md"
         summary = f"the summary {name}", cfg.root / name, False, name
     named = _named(json_out, summary)
-    inputs = [("the config file", cfg.path), *options, *analysis.inputs(cfg)]
+    base_files, base_folders = analysis.base_inputs(args, cfg)  # read through git, before anything is removed
+    inputs = [("the config file", cfg.path), *options, *analysis.inputs(cfg), *base_files]
     _refuse_clashes(inv, named, inputs, walked)
     outputs, error = analysis.outputs(args, cfg)
     every = named + [(label, path) for label, path, _, _ in outputs]
-    _refuse_under_folders(inv, every, cfg)  # before protected() reads the tree
+    _refuse_under_folders(inv, every, cfg, base_folders)  # before protected() reads the tree
     protected = {**_index(analysis.protected(args, cfg)), **walked}  # a JUnit file of the options by its label
     _refuse_clashes(inv, named, inputs, protected)
     _arm(inv, json_out, summary)
