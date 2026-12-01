@@ -360,6 +360,7 @@ def _passed(rep: Report, classification: Classification, targets: int | None) ->
         "zones": zones,
         "exemptions": exemptions,
         "mutation_targets": targets,
+        "changes": None,  # changes.report() sets it when --base is given
     }
     summary = (
         f"{_plural(len(classification.zones), 'source file')}: {critical} critical in {_plural(len(zones), 'zone')},"
@@ -467,13 +468,12 @@ def run(args: argparse.Namespace, cfg: Config, rep: Report) -> None:
     """Classify the source files and check the policy files, and with --base compare a valid policy
     with the one at the merge base; the command line removes the snapshot when the run fails."""
     today = utc_today()
+    rep.data["changes"] = None  # also on an invalid policy, which is never compared
     checked = check_policy(args, cfg, today)
     if checked.violations:
         raise _invalid(rep, checked.violations)
     _passed(rep, checked.classification, checked.targets)
-    if getattr(args, "base", None) is None:
-        rep.data["changes"] = None
-    else:
+    if getattr(args, "base", None) is not None:
         changes.report(args, cfg, checked, rep, today)
     snapshot = snapshot_path(args, cfg)
     if args.zones_out is None and snapshot is None:

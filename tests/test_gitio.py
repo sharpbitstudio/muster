@@ -967,6 +967,17 @@ class TreeFilesTest(TreeRepoCase):
         head = self.commit_all(self.repo, "base")
         self.assertEqual(list(tree_files(self.repo, head, [GLOB_FOLDER])), [GLOB_FOLDER_FILE])
 
+    def test_only_entries_below_a_folder(self):
+        for path in (ENGINE, TOKEN, TOKEN_CHECK):
+            self.write(self.repo, path, f"{path}\n")
+        head = self.commit_all(self.repo, "base")
+        ids = {path: self.object_id(f"{head}:{path}") for path in (ENGINE, TOKEN, TOKEN_CHECK)}
+        billing = ENGINE.split("/internal/")[0]
+        self.assertEqual(tree_files(self.repo, head, [TOKEN, billing + "/"]), {ENGINE: ids[ENGINE]})
+        self.assertEqual(tree_files(self.repo, head, [TOKEN]), {})
+        root = {path: oid for path, oid in tree_files(self.repo, head, ["."]).items() if path in ids}
+        self.assertEqual(root, ids)
+
 
 class RenamesSinceTest(TreeRepoCase):
     def test_moved_edited_and_rewritten_files(self):

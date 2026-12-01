@@ -340,6 +340,11 @@ class KindTest(ChangesCase):
         self.assertEqual((outcome.code, outcome.changes["weakening"], outcome.section["verdict"]), (0, 1, "warn"))
 
     def test_markdown_code_spans_of_profile_values(self):
+        tick = chr(96)
+        suite = SUITE.replace('"nightly"', f'"night{chr(92)}nly{tick}run"')  # TOML: a line break and a backtick
+        self.edit("muster.toml", SUITE, suite)
+        self.as_base()
+        self.edit("muster.toml", suite, "")
         self.edit("policy/exemptions.txt", UNTIL, LATER)
         self.edit("muster.toml", 'sections = ["policy", "loc"]', 'sections = ["policy"]')
         self.edit("muster.toml", f'sha256 = "{SHA}"\n', "")
@@ -347,14 +352,20 @@ class KindTest(ChangesCase):
         outcome = self.run_policy()
         expected = [
             f"- **exemption-extended** `{TOKEN}`: exemption extended from `{UNTIL}` to `{LATER}`",
+            "- **full-run-suite-removed** `muster.toml`: full-run suite `night ly'run` removed",
             "- **section-removed** `muster.toml`: section `loc` removed from check.sections",
             f"- **tool-checksum-changed** `muster.toml`: tool sha256 of version `1.2.0` changed: `{SHA}`->none",
             "- **tool-version-changed** `muster.toml`: tool version `1.2.0` -> `1.3.0`",
         ]
         for line in expected:
-            self.assertIn(line + "\n", outcome.summary)
-        details = [outcome.detail(kind)[0] for kind in ("exemption-extended", "section-removed")]
-        plain = [f"exemption extended from {UNTIL} to {LATER}", "section loc removed from check.sections"]
+            self.assertIn("\n" + line + "\n", outcome.summary)
+        kinds = ("exemption-extended", "full-run-suite-removed", "section-removed")
+        details = [outcome.detail(kind)[0] for kind in kinds]
+        plain = [
+            f"exemption extended from {UNTIL} to {LATER}",
+            f"full-run suite night ly{tick}run removed",
+            "section loc removed from check.sections",
+        ]
         self.assertEqual(details, plain)
 
 
@@ -534,6 +545,42 @@ class NotEvaluatedTest(ChangesCase):
         warnings = [line for line in outcome.out.splitlines() if line.startswith("::")]
         self.assertEqual(warnings, [f"::warning title=Policy changes::policy changes not evaluated: {reason}"])
 
+    def test_folder_only_the_merge_base_lists_as_a_link_that_cannot_be_followed(self):
+        if os.name == "nt" or os.geteuid() == 0:
+            self.skipTest("needs POSIX permissions that bind the user")
+        self.edit("muster.toml", 'roots = ["src/main/java"]', 'roots = ["src/main/java", "lib/src"]')
+        self.write("lib/src/org/example/Util.java", "class Util {}\n")
+        self.as_base()
+        self.write("muster.toml", PROFILE)
+        locked = self.root / "locked"
+        (locked / "inner/org/example").mkdir(parents=True)
+        shutil.rmtree(self.repo / "lib/src")
+        os.symlink(locked / "inner", self.repo / "lib/src", target_is_directory=True)
+        locked.chmod(0)
+        self.addCleanup(locked.chmod, 0o755)
+        outcome = self.run_policy()
+        reason = outcome.changes["reason"]
+        self.assertFalse(outcome.changes["evaluated"])
+        self.assertTrue(reason.startswith(f"{changes.BASE_FOLDER}: cannot read lib/src: "), reason)
+        warnings = [line for line in outcome.out.splitlines() if line.startswith("::")]
+        self.assertEqual(warnings, [f"::warning title=Policy changes::policy changes not evaluated: {reason}"])
+
+    def test_git_failure_for_one_binary_policy_file_keeps_the_other_items(self):
+        self.append("policy/critical.txt", "# a note" + chr(0) + "\n")
+        self.append("policy/standard.txt", "# a note\n")
+        real = changes.binary_counts_since
+
+        def count(repo, commit, path):
+            if path == "policy/critical.txt":
+                raise ReportError("git diff failed: synthetic")
+            return real(repo, commit, path)
+
+        with mock.patch.object(changes, "binary_counts_since", side_effect=count):
+            outcome = self.run_policy()
+        reason = "git diff failed: synthetic"
+        self.assertEqual((outcome.changes["evaluated"], outcome.changes["reason"]), (False, reason))
+        self.assertEqual(outcome.flags(), [(fid("policy-file-changed", "policy/standard.txt", "+1/-0"), "info")])
+
     def test_policy_file_only_the_merge_base_names_behind_a_folder_that_cannot_be_listed(self):
         if os.name == "nt" or os.geteuid() == 0:
             self.skipTest("needs POSIX permissions that bind the user")
@@ -615,6 +662,8 @@ class BaseProfileTest(ChangesCase):
                 self.edit("muster.toml", SHA, other), self.edit("muster.toml", '"1.2.0"', '"1.3.0"'))),
             ("removed with the version", [(f"{SHA}->none", f"version 1.2.0 changed: {SHA}->none")], lambda: (
                 self.edit("muster.toml", f'sha256 = "{SHA}"\n', ""), self.edit("muster.toml", '"1.2.0"', '"1.3.0"'))),
+            ("changed, version removed", [(f"{SHA}->{other}", f"version 1.2.0 changed: {SHA}->{other}")], lambda: (
+                self.edit("muster.toml", SHA, other), self.edit("muster.toml", 'version = "1.2.0"\n', ""))),
             ("changed, no version at both sides", [(f"{SHA}->{other}", f"version none changed: {SHA}->{other}")],
              lambda: (unversioned(), self.edit("muster.toml", SHA, other))),
             ("unchanged, no version at both sides", [], unversioned),
@@ -896,6 +945,19 @@ class MovedFileTest(ChangesCase):
         outcome = self.run_policy()
         self.assertEqual(outcome.detail("zone-changed"), [f"zone standard -> Z1; moved from {form}"])
         self.assertEqual(outcome.flags("mutation-target-removed"), [])
+
+    def test_untracked_file_unchanged_at_its_own_path_is_not_paired(self):
+        copy = f"{APP}/queue/Copy.java"  # standard, with the bytes of Rates.java
+        self.write(copy, self.read(RATES))
+        self.as_base()
+        self.git("rm", "-q", "--cached", posix_join(self.SUBFOLDER, RATES))  # the file stays, untracked
+        (self.repo / copy).unlink()
+        self.edit("policy/critical.txt", "billing/**", "billing/Ledger.java")
+        self.append("policy/standard.txt", "billing/*\n")
+        outcome = self.run_policy()
+        left = [(fid("critical-file-left-zone", RATES, "Z1->standard"), "weakening")]
+        self.assertEqual(outcome.flags("critical-file-left-zone"), left)
+        self.assertEqual(outcome.detail("critical-file-left-zone"), ["left zone Z1 for standard"])
 
     def test_zones_base_changed_without_moving_files(self):
         self.edit("muster.toml", f'base = "{APP}"', 'base = "src/main/java/org/example"')

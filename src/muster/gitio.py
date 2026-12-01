@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import argparse
 import os
+import posixpath
 import re
 import subprocess
 from pathlib import Path
@@ -374,17 +375,21 @@ def blob_at(repo: Path, commit: str, path: str) -> bytes | None:
 def tree_files(repo: Path, commit: str, folders: list[str]) -> dict[str, str]:
     """Path -> object id of every regular file under `folders` at `commit`, relative to `repo`, which
     may be a subfolder of the work tree; links and submodules are left out. Every folder is a
-    literal pathspec. Without folders there are none, and git does not run."""
+    literal pathspec, and only what is below it counts: a file at the path of a folder itself is
+    left out, and a folder of "" or "." (the root) takes every file. Without folders there are none,
+    and git does not run."""
     if not folders:
         return {}
     try:
         listed = _literal_git_bytes(repo, "ls-tree", "-r", "-z", commit, "--", *folders)
     except OSError as exc:
         raise ReportError(f"git ls-tree could not run: {exc.strerror or exc}") from exc
+    prefixes = [os.fsencode(posixpath.normpath(folder)) + b"/" for folder in folders]  # "" becomes "."
+    every = b"./" in prefixes
     return {
         path.decode("utf-8", "replace"): oid.decode("ascii")
         for mode, oid, path in _tree_entries(listed)
-        if mode in _REGULAR_MODES
+        if mode in _REGULAR_MODES and (every or path.startswith(tuple(prefixes)))
     }
 
 
