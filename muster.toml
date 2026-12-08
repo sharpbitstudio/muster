@@ -11,9 +11,8 @@ base     = "src"
 critical = "policy/critical.txt"
 standard = "policy/standard.txt"
 
-# A deliberate deviation from the default budget of 1.0: muster's tests run about twice the
-# lines of the code they cover, so a budget of 1.0 would call almost every change over budget,
-# and a trailer on every change would mean nothing.
+# Deliberately not the default 1.0: muster's tests run about twice the lines of the code they
+# cover, so 1.0 would call almost every change over budget.
 [loc]
 budget_ratio = 2.0
 

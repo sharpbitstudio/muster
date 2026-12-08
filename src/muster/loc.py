@@ -241,7 +241,7 @@ def run(args: argparse.Namespace, cfg: Config, rep: Report) -> None:
         errors.append(
             f"{ext}: {count} file(s) of the LOC set have no language and are not counted (e.g. {example[ext]})"
         )
-    rep.md = [HEADING, "","Lines of code (without blank and comment-only lines); a trend, not a gate.", ""]
+    rep.md = [HEADING, "", "Lines of code (without blank and comment-only lines); a trend, not a gate.", ""]
     rep.md += ["| group | files | LOC |", "|---|---:|---:|"]
     for name, acc in groups.items():
         rep.md.append(f"| {name} | {acc['files']} | {acc['loc']} |")

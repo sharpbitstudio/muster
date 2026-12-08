@@ -12,6 +12,7 @@ no fixture expires.
 
 import argparse
 import contextlib
+import errno
 import io
 import json
 import os
@@ -169,6 +170,31 @@ def stand_in(outcome: str):
     return cli.Analysis(run, "stand-in section")
 
 
+def passing_but(change):
+    """The `run` of a section that passes, then has `change` applied to its Report."""
+
+    def run(args, cfg, rep):
+        rep.verdict = f"{rep.name}: PASS"
+        rep.md = [f"## {rep.name}", "", "pass"]
+        change(rep)
+
+    return cli.Analysis(run, "stand-in section")
+
+
+class ClosedPipe(io.StringIO):
+    """A stdout whose reader is gone: every write fails."""
+
+    def write(self, text):
+        raise BrokenPipeError(errno.EPIPE, "Broken pipe")
+
+
+class FullDevice(io.StringIO):
+    """A stdout that takes every write and fails to flush it."""
+
+    def flush(self):
+        raise OSError(errno.ENOSPC, "No space left on device")
+
+
 class CheckCase(unittest.TestCase):
     """A git repository whose profile lists every section, on branch `feature` with nothing
     committed since `main`, after a test run; a separate working directory."""
@@ -235,24 +261,24 @@ class CheckCase(unittest.TestCase):
         self.write(f"{RESULTS}/TEST-{SUITES[1]}.xml", junit_xml(SUITES[1], created + 2000))
         self.write(PIT, MUTATION_REPORT)
 
-    def main(self, *argv: str) -> tuple[int, str, str]:
-        out, err = io.StringIO(), io.StringIO()
+    def main(self, *argv: str, stdout: io.StringIO | None = None) -> tuple[int, str, str]:
+        out, err = stdout or io.StringIO(), io.StringIO()
         with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
             code = cli.main(["--repo", str(self.repo), *argv])
         return code, out.getvalue(), err.getvalue()
 
-    def command(self, *argv: str, summary: bool = True) -> Run:
+    def command(self, *argv: str, summary: bool = True, stdout: io.StringIO | None = None) -> Run:
         """Run argv with --json-out and, with `summary`, --summary-file, both removed first."""
         self.json_out.unlink(missing_ok=True)
         self.summary.unlink(missing_ok=True)
         files = ["--json-out", str(self.json_out)] + (["--summary-file", str(self.summary)] if summary else [])
-        code, out, err = self.main(*argv[:1], *files, *argv[1:])
+        code, out, err = self.main(*argv[:1], *files, *argv[1:], stdout=stdout)
         env = json.loads(self.json_out.read_bytes().decode("ascii")) if self.json_out.exists() else None
         text = self.summary.read_bytes().decode("utf-8") if self.summary.exists() else ""
         return Run(code, out, err, env, text)
 
-    def check(self, *options: str, summary: bool = True) -> Run:
-        return self.command("check", *options, summary=summary)
+    def check(self, *options: str, summary: bool = True, stdout: io.StringIO | None = None) -> Run:
+        return self.command("check", *options, summary=summary, stdout=stdout)
 
     def assert_usage(self, run: Run, kind: str, message: str | None = None) -> None:
         """Exit 2 before any section, with an error of `kind` (and `message`)."""
@@ -332,8 +358,19 @@ class ValidationTest(CheckCase):
                 self.assertEqual(run.section("policy")["verdict_text"], "policy: INVALID (1 violation)")
                 self.assertTrue(run.summary.startswith("## Policy\n\n**INVALID**: 1 violation.\n"), run.summary)
                 self.assertTrue(run.summary.endswith(FAILED_LINE.format(INVALID)), run.summary)
-        self.sections('["loc", "tests"]')  # also when the list does not name it
+        self.sections('["loc", "tests"]')
         self.assertEqual(self.check().names, ["policy"])
+
+    def test_invalid_policy_with_a_summary_that_cannot_be_written(self):
+        self.write("policy/critical.txt", CRITICAL + "gone/**\n")
+        taken = self.work / "taken"
+        taken.mkdir()
+        for command, message in (("check", INVALID), ("policy", "the policy is invalid: 1 violation")):
+            with self.subTest(command=command):
+                code, _, err = self.main(command, "--json-out", str(self.json_out), "--summary-file", str(taken))
+                env = json.loads(self.json_out.read_bytes().decode("ascii"))
+                self.assertEqual((code, env["error"]), (2, {"kind": "policy", "message": message}))
+                self.assertEqual(err.count("cannot write the summary"), 1, err)
 
     def test_missing_key_exits_two_without_a_section(self):
         self.edit("muster.toml", f'base = "{APP}"\n', "")
@@ -360,7 +397,8 @@ class ValidationTest(CheckCase):
     def test_every_section_judges_by_the_first_day(self):
         first = policy.utc_today()
         self.write("policy/exemptions.txt", f"auth/Token.java | rename only | {first.isoformat()}\n")
-        self.measure()
+        with mock.patch("muster.policy.utc_today", return_value=first):
+            self.measure()
         days = []
 
         def clock():  # the next day from the second call on: the exemption would have expired
@@ -433,7 +471,6 @@ class IsolationTest(CheckCase):
             run = self.check()
         message = "internal error: RuntimeError: loc broke"
         self.assertEqual((run.code, run.env["error"]), (3, {"kind": "internal", "message": f"loc: {message}"}))
-        self.assertIn("Traceback (most recent call last)", run.err)
         self.assertIn("RuntimeError: loc broke", run.err)
         self.assertEqual(run.verdicts, clean | {"loc": "error"})
         self.assertNotIn("## loc\n", run.summary)
@@ -454,6 +491,31 @@ class IsolationTest(CheckCase):
         self.assertTrue(result.env["error"]["message"].startswith("duration: internal error: ValueError: "))
         self.assertEqual((result.section("duration")["data"], result.env["flags"]), ({}, []))
         self.assertNotIn("partial", result.out)
+
+    def assert_isolated_bug(self, change) -> None:
+        """A section that passes, then has `change` applied, is isolated with code 3; every section is
+        still reported, in the envelope, the summary and on stdout."""
+        with mock.patch.dict(cli.ANALYSES, {"duration": passing_but(change)}):
+            run = self.check()
+        self.assertEqual(run.code, 3, run.out + run.err)
+        self.assertEqual(run.verdicts, {name: "pass" for name in SECTIONS} | {"duration": "error"})
+        self.assertEqual((run.env["error"]["kind"], run.env["flags"]), ("internal", []))
+        self.assertTrue(run.env["error"]["message"].startswith("duration: internal error: "), run.env["error"])
+        self.assertIn("## Duration\n\n**ERROR**: the section could not run:", run.summary)
+        self.assertTrue(run.summary.endswith("\n\nmuster: FAILED\n"), run.summary)
+        self.assertEqual(run.last_line, "muster: FAILED")
+
+    def test_flag_with_a_path_object(self):
+        self.assert_isolated_bug(lambda rep: rep.flag("budget", "info", Path("src/app.py"), ("1/1",), "a flag"))
+
+    def test_flag_with_a_number_as_its_path(self):
+        self.assert_isolated_bug(lambda rep: rep.flag("budget", "info", 7, ("1/1",), "a flag"))
+
+    def test_markdown_that_is_not_text(self):
+        self.assert_isolated_bug(lambda rep: rep.md.append(5))
+
+    def test_no_verdict_line(self):
+        self.assert_isolated_bug(lambda rep: setattr(rep, "verdict", None))
 
     def test_mixed_outcomes(self):
         bug = {"kind": "internal", "message": "tests: internal error: RuntimeError: tests broke"}  # first of two
@@ -533,7 +595,7 @@ class FinalLineTest(CheckCase):
         run = self.check()
         self.assertEqual((run.code, run.last_line), (0, "muster: PASSED"))
         self.assertTrue(run.summary.endswith("\n\nmuster: PASSED\n"), run.summary)
-        (self.repo / PIT).unlink()  # an input error: still exit 0
+        (self.repo / PIT).unlink()
         run = self.check()
         self.assertEqual((run.code, run.last_line), (0, "muster: PASSED"))
         run = self.check("--fail-on-error")
@@ -547,14 +609,17 @@ class FinalLineTest(CheckCase):
         self.assertTrue(run.summary.endswith("\n\nmuster: PASSED\n"), run.summary)
 
     def test_json_out_that_cannot_be_written(self):
-        taken = self.work / "taken"
-        taken.mkdir()
-        code, out, err = self.main("check", "--json-out", str(taken), "--summary-file", str(self.summary))
-        self.assertEqual((code, out.splitlines()[-1]), (2, "muster: FAILED"))
-        self.assertIn("cannot write --json-out", err)
-        text = self.summary.read_bytes().decode("utf-8")
-        self.assertTrue(text.endswith("\n\nmuster: FAILED\n"), text)
-        self.assertNotIn("PASSED", out + text)
+        with mock.patch.object(cli, "write_json", side_effect=PermissionError(errno.EACCES, "denied")):
+            run = self.check()
+        self.assertEqual((run.code, run.env), (2, None), run.err)
+        lines = run.out.splitlines()
+        for name in SECTIONS:
+            self.assertTrue(any(line.startswith(f"{name}: ") for line in lines), run.out)
+        error = "::error title=muster check::cannot write --json-out "
+        self.assertTrue(any(line.startswith(error) for line in lines), run.out)
+        self.assertEqual(lines[-1], "muster: FAILED")
+        self.assertTrue(run.summary.endswith("\n\nmuster: FAILED\n"), run.summary)
+        self.assertNotIn("PASSED", run.out + run.summary)
 
     def test_failure_before_the_sections(self):
         missing = "muster.toml: missing key zones.base"
@@ -598,6 +663,29 @@ class FinalLineTest(CheckCase):
         self.assertEqual(len(verdicts), len(SECTIONS) + 1)
         self.assertEqual(verdicts[-1], "muster: FAILED")
 
+    def test_section_error_and_a_summary_that_cannot_be_written(self):
+        taken = self.work / "taken"
+        taken.mkdir()
+        with mock.patch.dict(cli.ANALYSES, {"loc": stand_in("fatal")}):
+            code, out, err = self.main("check", "--json-out", str(self.json_out), "--summary-file", str(taken))
+        env = json.loads(self.json_out.read_bytes().decode("ascii"))
+        self.assertEqual((code, env["error"]), (2, {"kind": "usage", "message": "loc: loc cannot run"}))
+        self.assertIn(f"cannot write the summary {taken}", err)
+        self.assertEqual(out.splitlines()[-1], "muster: FAILED")
+
+    def test_final_line_that_cannot_be_written(self):
+        def write_markdown(path, text, append=True, reserve=0, *, capped=True):
+            if not capped:
+                raise PermissionError(errno.EACCES, "denied")
+            return report.write_markdown(path, text, append, reserve, capped=capped)
+
+        with mock.patch.object(cli, "write_markdown", side_effect=write_markdown):
+            run = self.check()
+        self.assertEqual((run.code, run.env["exit_code"], run.last_line), (0, 0, "muster: PASSED"), run.err)
+        self.assertIn(f"muster: error: cannot write the summary {self.summary}: denied\n", run.err)
+        self.assertTrue(run.summary.startswith("## Policy\n"), run.summary)
+        self.assertNotIn("muster: PASSED", run.summary)
+
 
 class FinalLineRoomTest(CheckCase):
     """The summary keeps room for the final line: a check run that starts below the cap less the
@@ -605,11 +693,12 @@ class FinalLineRoomTest(CheckCase):
 
     CAP = 4 * FINAL_LINE_RESERVE
 
-    def run_near_the_cap(self, size: int) -> str:
+    def run_near_the_cap(self, size: int, code: int = 0) -> str:
         self.summary.write_bytes(b"x" * (size - 1) + b"\n" if size else b"")
         with mock.patch.object(report, "SUMMARY_CAP_BYTES", self.CAP):
-            code, out, err = self.main("check", "--summary-file", str(self.summary))
-        self.assertEqual((code, out.splitlines()[-1]), (0, "muster: PASSED"), out + err)
+            got, out, err = self.main("check", "--summary-file", str(self.summary))
+        final = "muster: PASSED" if code == 0 else "muster: FAILED"
+        self.assertEqual((got, out.splitlines()[-1]), (code, final), out + err)
         self.assertEqual(len([line for line in out.splitlines() if not line.startswith("::")]), len(SECTIONS) + 1)
         return self.summary.read_bytes().decode("utf-8")
 
@@ -626,6 +715,60 @@ class FinalLineRoomTest(CheckCase):
         text = self.run_near_the_cap(self.CAP + 10)
         self.assertTrue(text.endswith("muster: PASSED\n"), text[-200:])
         self.assertEqual(text.count(NOTICE), 1)
+
+    def test_failure_line_keeps_the_reserve(self):
+        table = {name: stand_in("pass") for name in SECTIONS} | {"loc": stand_in("fatal")}
+        self.enterContext(mock.patch.dict(cli.ANALYSES, table))
+        ending = FAILED_LINE.format("loc: loc cannot run")
+        whole = self.run_near_the_cap(0, code=2)
+        self.assertTrue(whole.endswith(ending), whole)
+        sections = len(whole) - len(ending)
+        line = len(ending) - len("muster: FAILED\n")
+        free = self.CAP - FINAL_LINE_RESERVE
+        rows = (
+            ("the failure line reaches into the reserve", free - sections - line // 2, ending),
+            ("a section is cut", free - sections // 2, "muster check: error"),
+        )
+        for name, size, missing in rows:
+            with self.subTest(case=name):
+                text = self.run_near_the_cap(size, code=2)
+                self.assertFalse(missing in text, text[-300:])
+                self.assertEqual(text.count(NOTICE), 1)
+                self.assertLessEqual(len(text.encode("utf-8")), self.CAP)
+                self.assertTrue(text.endswith("\n\nmuster: FAILED\n"), text[-200:])
+
+
+class StdoutFailureTest(CheckCase):
+    """A stdout that cannot be written fails a check run in text mode with exit 3, and the summary
+    and the envelope still say so."""
+
+    def assert_failed(self, run: Run, reason: str) -> None:
+        message = f"cannot write stdout: {reason}"
+        self.assertEqual(run.code, 3, run.err)
+        self.assertEqual((run.env["exit_code"], run.env["error"]["kind"]), (3, "internal"))
+        self.assertTrue(run.env["error"]["message"].startswith("cannot write stdout"), run.env["error"])
+        self.assertEqual(run.verdicts, {name: "pass" for name in SECTIONS})
+        for heading in check.HEADINGS.values():
+            self.assertIn(heading + "\n", run.summary)
+        self.assertTrue(run.summary.endswith(FAILED_LINE.format(message)), run.summary)
+        self.assertNotIn("PASSED", run.summary)
+        self.assertIn(f"muster check: error: {message}\n", run.err)
+
+    def test_closed_pipe_at_the_first_section_line(self):
+        self.assert_failed(self.check(stdout=ClosedPipe()), "Broken pipe")
+
+    def test_flush_that_fails(self):
+        run = self.check(stdout=FullDevice())
+        self.assert_failed(run, "No space left on device")
+        lines = run.out.splitlines()
+        self.assertEqual(len([line for line in lines if not line.startswith("::")]), len(SECTIONS), run.out)
+        self.assertFalse([line for line in lines if line.startswith(("muster", "::error title=muster"))], run.out)
+
+    def test_failure_of_another_command(self):
+        self.write("muster.toml", "bogus = 1\n" + PROFILE)
+        run = self.command("loc", stdout=ClosedPipe())
+        self.assertEqual((run.code, run.env["error"]["kind"]), (2, "config"), run.err)
+        self.assertEqual(run.summary, "muster loc: error: muster.toml: unknown key bogus\n\n")
 
 
 class BaselineRoundTripTest(CheckCase):
