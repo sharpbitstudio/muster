@@ -3,8 +3,9 @@
 The version check comes before any import that needs Python 3.11, so this file must stay valid
 syntax for older versions (3.8 and newer). When the command line cannot run, this file still keeps
 its contract: the JSON envelope goes to --json-out and, with --format json, to stdout; text mode
-prints an error annotation. On an older Python the exit code is 2; when the command line cannot be
-imported (a broken install, say), it is 3 and the traceback goes to stderr.
+prints an error annotation, and for `check` then its final line, `muster: FAILED`. On an older
+Python the exit code is 2; when the command line cannot be imported (a broken install, say), it is
+3 and the traceback goes to stderr.
 """
 
 import json
@@ -104,6 +105,8 @@ def report_error(argv, code, kind, message):
     else:
         escaped = message.replace("%", "%25").replace("\r", "%0D").replace("\n", "%0A")
         sys.stdout.write("::error title=muster::%s\n" % escaped)
+        if document["command"] == "check":
+            sys.stdout.write("muster: FAILED\n")
     sys.stderr.write("muster: error: %s\n" % message)
     return code
 

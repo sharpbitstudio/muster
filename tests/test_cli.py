@@ -237,6 +237,18 @@ class OldPythonTest(unittest.TestCase):
         code, out, _ = self.run_old("--config", "other.toml", "lint", "--format", "json")
         self.assertEqual((code, json.loads(out)["command"]), (2, None))
 
+    def test_check_ends_with_its_final_line(self):
+        code, out, _ = self.run_old("check", "--strict")
+        self.assertEqual((code, out), (2, f"::error title=muster::{self.MESSAGE}\nmuster: FAILED\n"))
+
+    def test_check_in_json_prints_only_the_envelope(self):
+        code, out, _ = self.run_old("check", "--format", "json")
+        self.assertEqual((code, out), (2, json_text(self.expected("check"))))
+
+    def test_other_command_has_no_final_line(self):
+        code, out, _ = self.run_old("loc")
+        self.assertEqual((code, out), (2, f"::error title=muster::{self.MESSAGE}\n"))
+
 
 class BrokenInstallTest(unittest.TestCase):
     """src/__main__.py when the command line cannot be imported."""
@@ -264,6 +276,12 @@ class BrokenInstallTest(unittest.TestCase):
         self.assertEqual((code, out), (3, f"::error title=muster::{self.MESSAGE}\n"))
         self.assertIn("Traceback", err)
         self.assertTrue(err.endswith(f"muster: error: {self.MESSAGE}\n"), err)
+
+    def test_check_ends_with_its_final_line(self):
+        code, out, _ = self.run_broken("check")
+        lines = out.splitlines()
+        self.assertEqual((code, len(lines), lines[-1]), (3, 2, "muster: FAILED"), out)
+        self.assertTrue(lines[0].startswith("::error title=muster::"), out)
 
     def test_json_format_and_json_out(self):
         code, out, _ = self.run_broken("policy", "--format", "json", "--json-out", "out/env.json")
@@ -1501,6 +1519,39 @@ class CheckOutputTest(SpellingCase):
                 argv = ["check", *given, "--json-out", str(self.base)]
                 self.assert_refused(argv, f"--json-out {self.base} is --baseline {self.base}")
                 self.assert_refused([*argv, "--bogus"], f"--json-out {self.base} is --baseline {self.base}")
+
+
+class CheckInputTest(CliCase):
+    """The check command: neither output may be a file that a section reads or that every command
+    protects; each is refused with exit 2, and the file is left as it was."""
+
+    PROFILE = (
+        'schema = 1\n\n[source]\nroots = ["src/main/java"]\ninclude = ["**/*.java"]\n\n'
+        '[policy]\nsnapshot = "build/muster/snapshot.json"\n\n[coverage]\nreport = "build/jacoco/report.xml"\n\n'
+        '[tests]\nresults = "build/test-results/TEST-*.xml"\n'
+    )
+    FILES = (
+        ("build/jacoco/report.xml", "is the file of coverage.report"),
+        ("build/muster/snapshot.json", "is the file of policy.snapshot"),
+        ("build/test-results/TEST-one.xml", "is the JUnit file build/test-results/TEST-one.xml"),
+        ("src/main/java/org/example/Engine.java", "is under the source folder src/main/java"),
+        ("muster.toml", "is the config file"),
+    )
+
+    def test_outputs_against_the_files_of_the_sections(self):
+        self.config.write_bytes(self.PROFILE.encode("ascii"))
+        for path, _ in self.FILES[:-1]:
+            (self.repo / path).parent.mkdir(parents=True, exist_ok=True)
+            (self.repo / path).write_bytes(f"content of {path}\n".encode("ascii"))
+        for option in ("--json-out", "--summary-file"):
+            for path, message in self.FILES:
+                with self.subTest(option=option, path=path):
+                    target = self.repo / path
+                    before = target.read_bytes()
+                    code, _, err = self.run_main("--repo", str(self.repo), "check", option, str(target))
+                    self.assertEqual(code, 2, err)
+                    self.assertIn(f"error: {option} {target} {message}\n", err)
+                    self.assertEqual(target.read_bytes(), before)
 
 
 if __name__ == "__main__":

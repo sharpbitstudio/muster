@@ -33,7 +33,9 @@ profile at the merge base, whichever sections run; its protected files are those
 its outputs are only the envelope and the summary (by default <[output].dir>/check.md). It ends with
 a final line, `muster: PASSED` on exit 0 and `muster: FAILED` on any other exit, written once the
 exit code is final: last on stdout in text mode, and as the last paragraph of the summary, for which
-every earlier write of the run keeps report.FINAL_LINE_RESERVE free under the cap.
+every earlier write of the run keeps report.FINAL_LINE_RESERVE free under the cap. A stdout that
+cannot be written, at a print or at the flush before the final line is chosen, makes a check run
+exit 3 in text mode as in JSON mode; nothing more goes to stdout, and the files still say so.
 """
 
 from __future__ import annotations
@@ -172,9 +174,8 @@ ANALYSES: dict[str, Analysis] = {
 # The names --strict-only takes: the sections of [check] sections, and the diff commands, which
 # are no section of the profile.
 STRICT_SECTIONS = SECTIONS + tuple(name for name in ANALYSES if name not in SECTIONS)
-# The files of a check run, for the output checks: those of every section, and with --base those of
-# the profile at the merge base. It has no outputs of its own, and its sections run through
-# muster.check with the `run` of ANALYSES, so its own `run` does nothing.
+# No run of its own: the sections run through muster.check; the output checks cover the inputs of
+# every section.
 CHECK = Analysis(
     lambda args, cfg, rep: None,
     check.HELP,
@@ -397,6 +398,7 @@ class Invocation:
     base: dict | None = None  # {"ref", "commit"} once --base is parsed; the commit is None without a merge base
     sections: list[Report] = field(default_factory=list)
     error: tuple[str, str] | None = None  # (kind, message) of a check run that ends with exit 2 or 3
+    stdout_error: str | None = None  # why a write to stdout failed: nothing more is written there
 
 
 def _refuse_clashes(
@@ -801,15 +803,58 @@ def _report_section(inv: Invocation, rep: Report, fatal: bool = False) -> None:
         if not fatal:
             raise
         print(f"muster: error: {exc}", file=sys.stderr)  # the fatal finding stays the error reported
+        inv.summary = None
     _print_section(inv, rep)
 
 
 def _print_section(inv: Invocation, rep: Report) -> None:
-    """In text mode, the annotations and the verdict line of the section."""
-    if inv.fmt == "text":
-        for line in rep.annotations:
+    """In text mode, the annotations and the verdict line of the section. In a check run a stdout
+    failure is kept (_print()) and the run goes on; any other command raises it."""
+    if inv.fmt != "text":
+        return
+    if inv.command == "check":
+        _print(inv, *rep.annotations, one_line(rep.verdict))
+        return
+    for line in rep.annotations:
+        print(line)
+    print(one_line(rep.verdict))
+
+
+def _print(inv: Invocation, *lines: str) -> None:
+    """Print the lines to stdout, unless a write there failed earlier in this run; a failure is kept
+    (_stdout_failed()), never raised."""
+    if inv.stdout_error is not None:
+        return
+    try:
+        for line in lines:
             print(line)
-        print(one_line(rep.verdict))
+    except (OSError, ValueError) as exc:
+        _stdout_failed(inv, exc)
+
+
+def _flush_stdout(inv: Invocation) -> None:
+    """Flush stdout, unless a write there failed earlier in this run; a failure is kept
+    (_stdout_failed()), never raised."""
+    if inv.stdout_error is not None or sys.stdout is None:
+        return
+    try:
+        sys.stdout.flush()
+    except (OSError, ValueError) as exc:
+        _stdout_failed(inv, exc)
+
+
+def _stdout_failed(inv: Invocation, exc: Exception) -> None:
+    """Keep why stdout failed in inv.stdout_error. A stdout with a file descriptor is pointed at the
+    null device, so that the flush at interpreter exit cannot fail again and exit 120 instead of the
+    code main() returns."""
+    inv.stdout_error = inv.stdout_error or str(getattr(exc, "strerror", None) or exc)
+    with contextlib.suppress(Exception):
+        descriptor = sys.stdout.fileno()
+        null = os.open(os.devnull, os.O_WRONLY)
+        try:
+            os.dup2(null, descriptor)
+        finally:
+            os.close(null)
 
 
 def _run(inv: Invocation) -> int:
@@ -860,10 +905,11 @@ def _write_failure_line(inv: Invocation, line: str) -> None:
 
 
 def _report_failure(inv: Invocation, message: str, usage: str) -> None:
-    """Exit 2 or 3: an error annotation (text mode), the message on stderr and a line in the summary."""
+    """Exit 2 or 3: an error annotation (text mode), the message on stderr and a line in the summary.
+    A stdout that cannot be written is kept (_print()), and the rest is still reported."""
     name = f"muster {inv.command}" if inv.command else "muster"
     if inv.fmt == "text":
-        print(f"::error title={escape_property(name)}::{escape_data(message)}")
+        _print(inv, f"::error title={escape_property(name)}::{escape_data(message)}")
     if usage:
         sys.stderr.write(usage)
     print(f"{name}: error: {message}", file=sys.stderr)
@@ -875,6 +921,16 @@ def _finish(inv: Invocation, code: int, error: tuple[str, str] | None, usage: st
         return json_text(
             envelope(inv.command, exit_code=code, commit=inv.commit, sections=inv.sections, error=error, base=inv.base)
         )
+
+    def fail_on_stdout() -> None:
+        """stdout could not be written: the run fails, and the files say so."""
+        nonlocal code, error
+        code, error = EXIT_INTERNAL, ("internal", f"cannot write stdout: {inv.stdout_error}")
+        message = _write_json_out(inv, build())
+        if message is not None:
+            print(f"muster: error: {message}", file=sys.stderr)
+        _remove_failed_outputs(inv)
+        _report_failure(inv, error[1], "")  # it writes nothing more to stdout
 
     try:
         text = build()
@@ -895,13 +951,13 @@ def _finish(inv: Invocation, code: int, error: tuple[str, str] | None, usage: st
         try:
             sys.stdout.write(text)
             sys.stdout.flush()
-        except (OSError, ValueError) as exc:  # a closed pipe or stream: the run fails, and the files say so
-            code, error = EXIT_INTERNAL, ("internal", f"cannot write stdout: {getattr(exc, 'strerror', None) or exc}")
-            message = _write_json_out(inv, build())
-            if message is not None:
-                print(f"muster: error: {message}", file=sys.stderr)
-            _remove_failed_outputs(inv)
-            _report_failure(inv, error[1], "")  # in JSON mode it writes nothing to stdout
+        except (OSError, ValueError) as exc:  # a closed pipe or stream
+            _stdout_failed(inv, exc)
+            fail_on_stdout()
+    elif inv.command == "check":  # the final line follows only what reached stdout
+        _flush_stdout(inv)
+        if inv.stdout_error is not None:
+            fail_on_stdout()
     if inv.command == "check":
         _write_final_line(inv, code)
     return code
@@ -909,10 +965,11 @@ def _finish(inv: Invocation, code: int, error: tuple[str, str] | None, usage: st
 
 def _write_final_line(inv: Invocation, code: int) -> None:
     """The last word of a check run, once its exit code is final: `muster: PASSED` on exit 0, else
-    `muster: FAILED`. In text mode it is the last line of stdout; in the summary, when there is
-    one, it is its own paragraph, appended when the summary is appended to or this run already wrote
-    there, and written whole, past the cap if need be. It never raises: a summary that cannot be
-    written gets an error line on stderr, and the exit code stays."""
+    `muster: FAILED`. In text mode it is the last line of stdout, unless a write there failed; in
+    the summary, when there is one, it is its own paragraph, appended when the summary is appended
+    to or this run already wrote there, and written whole, past the cap if need be. It never raises:
+    a summary that cannot be written gets an error line on stderr, and the exit code stays, as it
+    does when stdout fails only now."""
     line = "muster: PASSED" if code == EXIT_PASS else "muster: FAILED"
     if inv.summary is not None:
         target, append = inv.summary
@@ -925,8 +982,8 @@ def _write_final_line(inv: Invocation, code: int) -> None:
             with contextlib.suppress(Exception):
                 print(f"muster: error: cannot write the summary {inv.summary_name}: {reason}", file=sys.stderr)
     if inv.fmt == "text":
-        with contextlib.suppress(Exception):
-            print(line)
+        _print(inv, line)
+        _flush_stdout(inv)
 
 
 def _write_json_out(inv: Invocation, text: str) -> str | None:

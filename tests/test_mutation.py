@@ -327,7 +327,8 @@ class PolicyGateTest(MutationCase):
         self.measure()
         cfg = load(self.repo)
         today = policy.utc_today()
-        args = argparse.Namespace(checked_policy=policy.check_policy(argparse.Namespace(), cfg, today), policy_day=today)
+        kept = policy.check_policy(argparse.Namespace(), cfg, today)
+        args = argparse.Namespace(checked_policy=kept, policy_day=today)
         rep = Report("mutation")
         with mock.patch("muster.policy.check_policy", side_effect=AssertionError("checked again")):
             mutation.run(args, cfg, rep)
