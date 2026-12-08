@@ -508,6 +508,7 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
+          fetch-depth: 0
           persist-credentials: false
 
       - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
@@ -524,6 +525,13 @@ jobs:
       # muster counts its own lines of code; a file it cannot count fails.
       - name: Own lines of code
         run: python -I src loc --fail-on-error
+
+      # muster runs its own check (the sections of [check] in muster.toml)
+      # over the change against main: the policy with its policy changes,
+      # and the lines of code with the test budget. The merge base needs the
+      # whole history, hence fetch-depth: 0 above.
+      - name: Own check
+        run: python -I src check --base origin/main --github
 
   # The one check the ruleset requires for the unit tests: its name stays
   # the same when the matrix changes. It also reads the conclusion of each

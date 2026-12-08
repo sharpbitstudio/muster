@@ -11,6 +11,16 @@ base     = "src"
 critical = "policy/critical.txt"
 standard = "policy/standard.txt"
 
+# A deliberate deviation from the default budget of 1.0: muster's tests run about twice the
+# lines of the code they cover, so a budget of 1.0 would call almost every change over budget,
+# and a trailer on every change would mean nothing.
+[loc]
+budget_ratio = 2.0
+
+# The sections muster has inputs for: it has no test, coverage, duration or mutation report.
+[check]
+sections = ["policy", "loc"]
+
 # The language of muster's own files, for the loc command; a docstring counts as code.
 [[language]]
 name         = "python"
