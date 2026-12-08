@@ -21,16 +21,25 @@ far as they can be found. These best-effort checks do not refuse what only a com
 the JUnit files of tests.results (a glob); and the fallback in src/__main__.py, for an older Python
 or a broken install, writes --json-out without any check. Once that holds, the outputs that must not
 outlive a failed run are removed before the command does anything else, and those removed when the
-run fails go on any exit 2 or 3. With `policy --base`, the profile at the merge base, the policy
-files it names and its source and test folders count as inputs and folders as well: also when the
-current profile fails its check, and after a failed parse for the merge base of each usable --base
-ref read from argv (not empty, no option to git, no NUL), as far as the repository and that merge
-base can be found.
+run fails go on any exit 2 or 3. With `policy --base` and `check --base`, the profile at the merge
+base, the policy files it names and its source and test folders count as inputs and folders as
+well: also when the current profile fails its check, and after a failed parse for the merge base of
+each usable --base ref read from argv (not empty, no option to git, no NUL), as far as the
+repository and that merge base can be found.
+
+`check` runs several sections (muster.check) after one check of the outputs for the whole run: its
+inputs are the files the profile names, the file of --baseline and, with --base, those of the
+profile at the merge base, whichever sections run; its protected files are those of every command;
+its outputs are only the envelope and the summary (by default <[output].dir>/check.md). It ends with
+a final line, `muster: PASSED` on exit 0 and `muster: FAILED` on any other exit, written once the
+exit code is final: last on stdout in text mode, and as the last paragraph of the summary, for which
+every earlier write of the run keeps report.FINAL_LINE_RESERVE free under the cap.
 """
 
 from __future__ import annotations
 
 import argparse
+import contextlib
 import os
 import re
 import sys
@@ -39,7 +48,7 @@ from collections.abc import Callable
 from dataclasses import dataclass, field
 from pathlib import Path
 
-from muster import __version__, changes, coverage, diffs, duration, loc, mutation, policy, tests
+from muster import __version__, changes, check, coverage, diffs, duration, loc, mutation, policy, tests
 from muster.config import (
     DEFAULT_CONFIG,
     SECTIONS,
@@ -54,6 +63,7 @@ from muster.config import (
 from muster.gitio import find_repo_root, git, merge_base, ref_problem
 from muster.paths import path_key, same_file
 from muster.report import (
+    FINAL_LINE_RESERVE,
     FatalError,
     Report,
     envelope,
@@ -162,6 +172,18 @@ ANALYSES: dict[str, Analysis] = {
 # The names --strict-only takes: the sections of [check] sections, and the diff commands, which
 # are no section of the profile.
 STRICT_SECTIONS = SECTIONS + tuple(name for name in ANALYSES if name not in SECTIONS)
+# The files of a check run, for the output checks: those of every section, and with --base those of
+# the profile at the merge base. It has no outputs of its own, and its sections run through
+# muster.check with the `run` of ANALYSES, so its own `run` does nothing.
+CHECK = Analysis(
+    lambda args, cfg, rep: None,
+    check.HELP,
+    check.arguments,
+    named_files,
+    protected=policy.protected,
+    option_inputs=tests.option_inputs,
+    base_inputs=changes.base_inputs,
+)
 
 
 def _section_list(text: str) -> frozenset[str]:
@@ -213,6 +235,7 @@ def build_parser() -> argparse.ArgumentParser:
     common = common_options()
     for name, analysis in ANALYSES.items():
         analysis.arguments(sub.add_parser(name, parents=[common], help=analysis.help, allow_abbrev=False))
+    CHECK.arguments(sub.add_parser("check", parents=[common], help=CHECK.help, allow_abbrev=False))
     return parser
 
 
@@ -224,7 +247,7 @@ _NEGATIVE_NUMBER = re.compile(r"-\.?\d" if sys.version_info >= (3, 14) else r"-\
 OPTIONS = frozenset(
     "-h --help --repo --config --format --json-out --strict --strict-only --fail-on-error --summary-file"
     " --github --snapshot --zones-out --base --diff-file --no-freshness --today --before --after --junit-before"
-    " --junit-after --baseline".split()
+    " --junit-after --baseline --skip --only".split()
 )
 # The options before the command word; each takes a value.
 GLOBAL_OPTIONS = ("--repo", "--config")
@@ -287,7 +310,7 @@ def _scan_command(words: list[str]) -> str | None:
     """The command named in words, when it is a known one."""
     index = _command_index(words)
     command = None if index is None else words[index]
-    return command if command == "version" or command in ANALYSES else None
+    return command if command in ("version", "check") or command in ANALYSES else None
 
 
 def _repo_root(explicit: str | None) -> Path:
@@ -368,10 +391,12 @@ class Invocation:
     summary: tuple[Path, bool] | None = None  # (path, appended to): where the failure line goes
     summary_name: str = ""  # the summary as messages name it
     summary_written: bool = False
+    summary_truncated: bool = False  # a write of a check run was cut: only its final line follows
     remove_on_failure: list[tuple[str, Path]] = field(default_factory=list)  # (label, path)
     commit: str | None = None
     base: dict | None = None  # {"ref", "commit"} once --base is parsed; the commit is None without a merge base
     sections: list[Report] = field(default_factory=list)
+    error: tuple[str, str] | None = None  # (kind, message) of a check run that ends with exit 2 or 3
 
 
 def _refuse_clashes(
@@ -577,8 +602,8 @@ def _arm_scanned(inv: Invocation) -> None:
     folders, as far as it parses (the --repo and --config read from argv may be anything), or an
     input file of the options as read from argv (_scanned_inputs(): --before, --after, --diff-file,
     a --baseline that is no count, and the JUnit files of --junit-before and --junit-after), or for
-    `policy` a file or a folder of the profile at the merge base (_refuse_scanned_base()); else the
-    envelope and the line go there."""
+    `policy` and `check` a file or a folder of the profile at the merge base
+    (_refuse_scanned_base()); else the envelope and the line go there."""
     words = _options(inv.argv)
     json_out = _scan_option(words, "--json-out")
     json_out = json_out if json_out not in ("", "-") else None
@@ -596,7 +621,7 @@ def _arm_scanned(inv: Invocation) -> None:
         repo = _scan_option(before, "--repo")
         inputs, walked = _scanned_inputs(words)
         _refuse_profile_clashes(inv, named, repo, value, default=True, inputs=inputs, walked=walked)
-        if _scan_command(words) == "policy":
+        if _scan_command(words) in ("policy", "check"):
             _refuse_scanned_base(inv, named, repo, value, _scan_values(words, "--base"))
     _arm(inv, json_out, summary)
 
@@ -604,12 +629,13 @@ def _arm_scanned(inv: Invocation) -> None:
 def _refuse_scanned_base(
     inv: Invocation, named: Inputs, repo: str | None, value: str, refs: list[str | None]
 ) -> None:
-    """After a failed parse of `policy`: refuse an output that is a file, or is under a folder, that
-    the profile at the merge base of a --base ref read from argv names (changes.base_inputs()), for
-    each of `refs` in turn, as far as the repository and the merge base can be found: exit 2, and
-    nothing is removed or written. An occurrence without a value and a repeated ref are skipped; a
-    ref that git could read as an option, a NUL in `repo` or `value`, no repository or no merge base
-    give nothing. A path that cannot be resolved is no clash. Only a UsageError is raised."""
+    """After a failed parse of `policy` or `check`: refuse an output that is a file, or is under a
+    folder, that the profile at the merge base of a --base ref read from argv names
+    (changes.base_inputs()), for each of `refs` in turn, as far as the repository and the merge base
+    can be found: exit 2, and nothing is removed or written. An occurrence without a value and a
+    repeated ref are skipped; a ref that git could read as an option, a NUL in `repo` or `value`, no
+    repository or no merge base give nothing. A path that cannot be resolved is no clash. Only a
+    UsageError is raised."""
     usable = [ref for ref in dict.fromkeys(refs) if ref is not None and not ref_problem(ref)]
     if not usable or "\0" in value or "\0" in (repo or ""):
         return
@@ -644,18 +670,25 @@ def _markdown_text(text: str) -> str:
     return text.encode("utf-8", "surrogateescape").decode("utf-8", "replace")
 
 
+def _reserve(inv: Invocation) -> int:
+    """The bytes a summary write keeps free under the cap: room for the final line of `check`."""
+    return FINAL_LINE_RESERVE if inv.command == "check" else 0
+
+
 def _write_summary(inv: Invocation, rep: Report) -> None:
     """Append to the summary file of the command line; overwrite <[output].dir>/<command>.md (append
-    once this run wrote there); without a summary file write nothing."""
-    if inv.summary is None:
+    once this run wrote there); without a summary file write nothing. In a check run, once a write
+    was truncated, nothing more is written but the final line."""
+    if inv.summary is None or inv.summary_truncated:
         return
     target, append = inv.summary
     try:
         text = _markdown_text("\n".join(rep.md).rstrip("\n") + "\n\n")
-        write_markdown(target, text, append=append or inv.summary_written)
+        truncated = write_markdown(target, text, append=append or inv.summary_written, reserve=_reserve(inv))
     except OSError as exc:
         raise UsageError(f"cannot write the summary {inv.summary_name}: {exc.strerror or exc}") from None
     inv.summary_written = True
+    inv.summary_truncated = truncated and inv.command == "check"
 
 
 def _commits(inv: Invocation, args: argparse.Namespace) -> None:
@@ -669,10 +702,13 @@ def _commits(inv: Invocation, args: argparse.Namespace) -> None:
         inv.base = {"ref": args.base, "commit": args.base_commit}
 
 
-def run_analysis(
+def _check_outputs(
     args: argparse.Namespace, inv: Invocation, analysis: Analysis, json_out: str | None, summary: Summary | None
-) -> int:
-    """Run an analysis command; _commits() has set args.repo_root."""
+) -> Config:
+    """Check the outputs of a run against the files `analysis` names, arm the envelope and the
+    summary, and remove what must not outlive a failed run; returns the profile. On a profile that
+    fails its check, its ConfigError is raised once the outputs are checked against what it still
+    names; nothing is removed then. _commits() has set args.repo_root."""
     root = args.repo_root
     options, walked = _option_inputs(analysis, args)
     given = [("the config file", config_path(root, args.config)), *options]
@@ -709,6 +745,14 @@ def run_analysis(
         raise error
     inv.remove_on_failure = [(label, path) for label, path, _, on_failure in outputs if on_failure]
     _clear(inv, json_out, summary, outputs)
+    return cfg
+
+
+def run_analysis(
+    args: argparse.Namespace, inv: Invocation, analysis: Analysis, json_out: str | None, summary: Summary | None
+) -> int:
+    """Run an analysis command; _commits() has set args.repo_root."""
+    cfg = _check_outputs(args, inv, analysis, json_out, summary)
     strict = args.strict or (args.strict_only is not None and args.command in args.strict_only)
     rep = Report(args.command, strict=strict, fail_on_error=args.fail_on_error)
     try:
@@ -721,6 +765,34 @@ def run_analysis(
     return EXIT_VIOLATION if (rep.violation and rep.strict) or (rep.error and rep.fail_on_error) else EXIT_PASS
 
 
+def run_check(args: argparse.Namespace, inv: Invocation, json_out: str | None, summary: Summary | None) -> int:
+    """Run the sections of [check] sections (muster.check), each reported in turn; the exit code is
+    returned and the error of the envelope kept in inv.error. _commits() has set args.repo_root."""
+    cfg = _check_outputs(args, inv, CHECK, json_out, summary)
+    names = check.selected(args, cfg)
+    invalid = check.validate(args, cfg)
+    if invalid is not None:
+        rep, error = invalid
+        _report_section(inv, rep, fatal=True)
+        inv.error = (error.kind, f"policy: {error}")
+        return EXIT_USAGE
+    outcomes = check.run_sections(args, cfg, names, {name: ANALYSES[name].run for name in names})
+    code, inv.error = check.result(outcomes)
+    failure = None
+    for outcome in outcomes:
+        try:
+            _report_section(inv, outcome.rep)
+        except UsageError as exc:  # the summary cannot be written: no more is, and every section still prints
+            failure, inv.summary = exc, None
+            _print_section(inv, outcome.rep)
+    if failure is None:
+        return code
+    if code in (EXIT_USAGE, EXIT_INTERNAL):  # the error of a section stays the one reported
+        print(f"muster: error: {failure}", file=sys.stderr)
+        return code
+    raise failure
+
+
 def _report_section(inv: Invocation, rep: Report, fatal: bool = False) -> None:
     inv.sections.append(rep)
     try:
@@ -729,6 +801,11 @@ def _report_section(inv: Invocation, rep: Report, fatal: bool = False) -> None:
         if not fatal:
             raise
         print(f"muster: error: {exc}", file=sys.stderr)  # the fatal finding stays the error reported
+    _print_section(inv, rep)
+
+
+def _print_section(inv: Invocation, rep: Report) -> None:
+    """In text mode, the annotations and the verdict line of the section."""
     if inv.fmt == "text":
         for line in rep.annotations:
             print(line)
@@ -746,6 +823,8 @@ def _run(inv: Invocation) -> int:
     except UsageError:  # bad arguments, or an empty file name: the envelope goes where argv says
         _arm_scanned(inv)
         raise
+    if args.command == "check":
+        return run_check(args, inv, json_out, summary)
     if args.command != "version":
         return run_analysis(args, inv, ANALYSES[args.command], json_out, summary)
     if json_out:  # version reads no profile, but its envelope may not land where any run may not write
@@ -765,17 +844,19 @@ def _remove_failed_outputs(inv: Invocation) -> None:
 
 def _write_failure_line(inv: Invocation, line: str) -> None:
     """Best effort: the summary says the command failed. A summary of the command line is appended
-    to; <[output].dir>/<command>.md is overwritten unless this run already wrote there."""
-    if inv.summary is None:
+    to; <[output].dir>/<command>.md is overwritten unless this run already wrote there, which it has
+    once the line is written. In a check run the line keeps the reserve of the final line, and none
+    is written after a truncated write."""
+    if inv.summary is None or inv.summary_truncated:
         return
     target, append = inv.summary
-    if append:
-        _summary_crash_line([f"--summary-file={target}"], _markdown_text(line))
-        return
     try:
-        write_markdown(target, _markdown_text(line) + "\n\n", append=inv.summary_written)
+        text = _markdown_text(line) + "\n\n"
+        truncated = write_markdown(target, text, append=append or inv.summary_written, reserve=_reserve(inv))
     except Exception:  # noqa: BLE001 - the failure report itself must never raise
-        pass
+        return
+    inv.summary_written = True
+    inv.summary_truncated = truncated and inv.command == "check"
 
 
 def _report_failure(inv: Invocation, message: str, usage: str) -> None:
@@ -821,7 +902,31 @@ def _finish(inv: Invocation, code: int, error: tuple[str, str] | None, usage: st
                 print(f"muster: error: {message}", file=sys.stderr)
             _remove_failed_outputs(inv)
             _report_failure(inv, error[1], "")  # in JSON mode it writes nothing to stdout
+    if inv.command == "check":
+        _write_final_line(inv, code)
     return code
+
+
+def _write_final_line(inv: Invocation, code: int) -> None:
+    """The last word of a check run, once its exit code is final: `muster: PASSED` on exit 0, else
+    `muster: FAILED`. In text mode it is the last line of stdout; in the summary, when there is
+    one, it is its own paragraph, appended when the summary is appended to or this run already wrote
+    there, and written whole, past the cap if need be. It never raises: a summary that cannot be
+    written gets an error line on stderr, and the exit code stays."""
+    line = "muster: PASSED" if code == EXIT_PASS else "muster: FAILED"
+    if inv.summary is not None:
+        target, append = inv.summary
+        start = "\n" if inv.summary_truncated else ""  # the truncation notice ends with one line feed
+        try:
+            write_markdown(target, start + line + "\n", append=append or inv.summary_written, capped=False)
+            inv.summary_written = True
+        except Exception as exc:  # noqa: BLE001 - the final line must never raise
+            reason = getattr(exc, "strerror", None) or exc
+            with contextlib.suppress(Exception):
+                print(f"muster: error: cannot write the summary {inv.summary_name}: {reason}", file=sys.stderr)
+    if inv.fmt == "text":
+        with contextlib.suppress(Exception):
+            print(line)
 
 
 def _write_json_out(inv: Invocation, text: str) -> str | None:
@@ -844,7 +949,8 @@ def _main(argv: list[str]) -> int:
     )
     usage = ""
     try:
-        code, error = _run(inv), None
+        code = _run(inv)
+        error = inv.error  # set only by a check run
     except FatalError as exc:
         code, error, usage = EXIT_USAGE, (exc.kind, str(exc)), getattr(exc, "usage", "")
     except SystemExit as exc:  # argparse --help
@@ -871,20 +977,3 @@ def _reconfigure_utf8() -> None:
         reconfigure = getattr(stream, "reconfigure", None)
         if reconfigure:
             reconfigure(encoding="utf-8", errors="replace")
-
-
-def _summary_crash_line(argv: list[str], line: str) -> None:
-    """Best effort: the summary says the command failed (--summary-file, else $GITHUB_STEP_SUMMARY with --github)."""
-    try:
-        summary = None
-        for i, arg in enumerate(argv):
-            if arg == "--summary-file" and i + 1 < len(argv):
-                summary = argv[i + 1]
-            elif arg.startswith("--summary-file="):
-                summary = arg.split("=", 1)[1]
-        if not summary and "--github" in argv:
-            summary = os.environ.get("GITHUB_STEP_SUMMARY")
-        if summary:
-            write_markdown(Path(summary), line + "\n\n")
-    except Exception:  # noqa: BLE001 - the crash report itself must never raise
-        pass

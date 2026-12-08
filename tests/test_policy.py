@@ -1253,6 +1253,17 @@ class CheckPolicyTest(PolicyCase):
         self.assertEqual(len(expired), 1)
         self.assertIn("'auth/Token.java' expired on 2026-05-30", expired[0])
 
+    def test_checked_is_the_policy_kept_by_check_or_checks_it(self):
+        cfg = load(self.repo)
+        kept = self.check()
+        args = argparse.Namespace(checked_policy=kept, policy_day=date(2026, 5, 30))
+        with mock.patch("muster.policy.check_policy", side_effect=AssertionError("checked again")):
+            self.assertEqual(policy.checked(args, cfg), (kept, date(2026, 5, 30)))
+        found, day = policy.checked(argparse.Namespace(), cfg)  # today: the stand-in of the case
+        self.assertEqual((found.sets.sources, found.violations, day), (SOURCES, [], date(2026, 5, 19)))
+        found, day = policy.checked(argparse.Namespace(today=date(2026, 5, 31), checked_policy=None), cfg)
+        self.assertEqual((len(found.violations), day), (1, date(2026, 5, 31)))  # the exemption expired
+
     def test_profile_and_policy_file_errors_are_raised(self):
         (self.repo / "policy" / "standard.txt").unlink()
         with self.assertRaises(PolicyError):

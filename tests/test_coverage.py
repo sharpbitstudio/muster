@@ -7,6 +7,7 @@ A "test run" writes the snapshot with `policy --snapshot` first, then a JaCoCo r
 files whose times are counted from the snapshot's creation.
 """
 
+import argparse
 import contextlib
 import io
 import json
@@ -23,7 +24,7 @@ from datetime import date, datetime, timedelta, timezone
 from pathlib import Path
 from unittest import mock
 
-from muster import cli, coverage
+from muster import cli, coverage, policy
 from muster.adapters import junit
 from muster.config import (
     DEFAULT_DELTA_BRANCH,
@@ -32,6 +33,7 @@ from muster.config import (
     DEFAULT_FLOOR_LINE,
     Config,
     listed_folders,
+    load,
 )
 from muster.report import Report, ReportError, code_span
 
@@ -838,6 +840,20 @@ class ExemptionWindowTest(CoverageCase):
         section = f"**Coverage exemptions** (valid through the date, UTC):\n\n- `{TOKEN}` until 2026-05-30\n"
         self.assertIn(section, run.summary)
         self.assertEqual(run.data["exemptions"], {"active": [TOKEN], "expired": [], "expiring": []})
+
+    def test_policy_kept_by_check_and_its_day(self):
+        self.measure()
+        cfg = load(self.repo)
+        kept = policy.check_policy(argparse.Namespace(), cfg, TODAY)
+        day = TODAY + timedelta(days=6)  # Token, exempt until 2026-05-30, ends within seven days of it
+        args = argparse.Namespace(
+            base=None, diff_file=None, no_freshness=False, today=None, checked_policy=kept, policy_day=day
+        )
+        rep = Report("coverage")
+        with mock.patch("muster.policy.check_policy", side_effect=AssertionError("checked again")):
+            coverage.run(args, cfg, rep)
+        self.assertEqual((rep.data["outcome"], rep.data["exemptions"]["expiring"]), ("pass", [TOKEN]))
+        self.assertNotIn("today", rep.data)
 
 
 class DeltaGateTest(CoverageCase):

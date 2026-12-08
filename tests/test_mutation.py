@@ -6,6 +6,7 @@ Every run happens in temporary folders, with git's global and system configurati
 A "test run" writes the snapshot with `policy --snapshot` first, then a PIT report.
 """
 
+import argparse
 import contextlib
 import io
 import json
@@ -22,8 +23,8 @@ from xml.sax.saxutils import escape, quoteattr
 
 from muster import cli, mutation, policy
 from muster.adapters import LONG_MAX
-from muster.config import DEFAULT_MUTATION_TARGET, DEFAULT_MUTATION_THRESHOLD, named_files
-from muster.report import percent_digits
+from muster.config import DEFAULT_MUTATION_TARGET, DEFAULT_MUTATION_THRESHOLD, load, named_files
+from muster.report import Report, percent_digits
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
 IDENTITY = (
@@ -321,6 +322,16 @@ class PolicyGateTest(MutationCase):
         code, env = self.json_main("mutation")
         message = f"{TARGETS}: not found (mutation.targets)"
         self.assertEqual((code, env["error"], env["sections"]), (2, {"kind": "policy", "message": message}, []))
+
+    def test_policy_kept_by_check_is_not_checked_again(self):
+        self.measure()
+        cfg = load(self.repo)
+        today = policy.utc_today()
+        args = argparse.Namespace(checked_policy=policy.check_policy(argparse.Namespace(), cfg, today), policy_day=today)
+        rep = Report("mutation")
+        with mock.patch("muster.policy.check_policy", side_effect=AssertionError("checked again")):
+            mutation.run(args, cfg, rep)
+        self.assertEqual((rep.data["outcome"], rep.data["files"][ENGINE]["detected"]), ("pass", 1))
 
 
 class CountTest(MutationCase):

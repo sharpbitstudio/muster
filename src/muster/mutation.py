@@ -45,6 +45,7 @@ from muster.report import (
 from muster.zones import zone_sort_key
 
 HELP = "mutation testing of the allowlist: test strength"
+HEADING = "## Mutation testing"
 SURVIVED_FILES_CAP = 50
 SURVIVED_ITEMS_CAP = 40
 SHOWN_NAMES = 10  # names in an allowlist message; the data keeps every one
@@ -210,7 +211,7 @@ def _errored(rep: Report, errors: list[str], data: dict) -> None:
         rep.errored("Mutation testing", error)
     rep.evaluated = False
     rep.data = {"outcome": "error", **data}
-    rep.md = ["## Mutation testing", "", "**ERROR**: the inputs could not be read, no verdict:", ""]
+    rep.md = [HEADING, "", "**ERROR**: the inputs could not be read, no verdict:", ""]
     rep.md.extend(f"- {code_span(error)}" for error in errors)
     rep.verdict = f"mutation: ERROR ({errors[0]})"
 
@@ -218,12 +219,12 @@ def _errored(rep: Report, errors: list[str], data: dict) -> None:
 def run(args: argparse.Namespace, cfg: Config, rep: Report) -> None:
     """Judge the mutation report; the command line has set args.head_commit."""
     require(cfg, *policy.REQUIRED, "mutation.report", "mutation.targets", "mutation.own_test", "policy.snapshot")
-    checked = policy.check_policy(args, cfg, policy.utc_today())
+    checked, _ = policy.checked(args, cfg)
     if checked.violations:
         raise policy.report_invalid(
             rep,
             checked.violations,
-            heading="## Mutation testing",
+            heading=HEADING,
             verdict="mutation: NOT EVALUATED (invalid policy: {count})",
             message="the policy is invalid: {count}",
             summary="**NOT EVALUATED**: invalid policy, {count}.",
@@ -319,7 +320,7 @@ def _evaluate(
 
     versions = _versions(cfg)
     head = getattr(args, "head_commit", None) or UNKNOWN
-    rep.md = ["## Mutation testing", ""]
+    rep.md = [HEADING, ""]
     parts = [f"Commit `{head}`"] + [f"{key} {code_span(value)}" for key, value in versions.items()]
     rep.md.append(" - ".join(parts))
     rep.md.append("")
