@@ -1,0 +1,664 @@
+"""Tests of the check command, end to end through cli.main on a synthetic git repository: the
+selection of the sections, the one check of the policy, the isolation of a section that fails on
+its own, the exit code and the error of the envelope, each section against its own command, the
+final line and the room the summary keeps for it, and a check envelope as the baseline of the tests.
+
+Every run happens in temporary folders, with git's global and system configuration switched off.
+The repository is on branch `feature`, cut from `main` with nothing committed since. Each test
+starts after a "test run": the snapshot from `policy --snapshot`, then the JaCoCo, JUnit and PIT
+reports, timed from the snapshot. The exemption ends ten days after the day the test runs, so that
+no fixture expires.
+"""
+
+import argparse
+import contextlib
+import io
+import json
+import os
+import subprocess
+import tempfile
+import unittest
+from dataclasses import dataclass
+from datetime import datetime, timedelta, timezone
+from pathlib import Path
+from unittest import mock
+
+from muster import check, cli, policy, report
+from muster.config import SECTIONS
+from muster.report import FINAL_LINE_RESERVE, FatalError, Report
+
+IDENTITY = (
+    "-c", "user.name=Test",
+    "-c", "user.email=test@users.noreply.github.com",
+    "-c", "commit.gpgsign=false",
+)  # fmt: skip
+APP = "src/main/java/org/example/app"
+TESTS = "src/test/java/org/example/app"
+ENGINE = f"{APP}/billing/Engine.java"  # zone 1, the mutation target
+TOKEN = f"{APP}/auth/Token.java"  # zone 2, exempt
+PARSER = f"{APP}/codec/Parser.java"  # standard
+SNAPSHOT = "build/muster/snapshot.json"
+JACOCO = "build/jacoco/report.xml"
+PIT = "build/mutation/mutations.xml"
+RESULTS = "build/test-results"
+SUITES = ("org.example.app.billing.EngineTest", "org.example.app.codec.ParserTest")
+ALL = '["policy", "coverage", "duration", "loc", "tests", "mutation"]'
+PROFILE = f"""\
+schema = 1
+
+[source]
+roots = ["src/main/java"]
+tests = ["src/test/java"]
+include = ["**/*.java"]
+
+[zones]
+base = "{APP}"
+critical = "policy/critical.txt"
+standard = "policy/standard.txt"
+exemptions = "policy/exemptions.txt"
+
+[policy]
+snapshot = "{SNAPSHOT}"
+
+[coverage]
+report = "{JACOCO}"
+
+[tests]
+results = "{RESULTS}/TEST-*.xml"
+
+[duration]
+source = "junit-span"
+
+[mutation]
+report = "{PIT}"
+targets = "policy/targets.txt"
+own_test = "{{stem}}Test{{ext}}"
+
+[check]
+sections = {ALL}
+
+[output]
+dir = "build/muster"
+"""
+CRITICAL = "# Zone 1: money.\nbilling/**\n# Zone 2: access.\nauth/**\n"
+INVALID = "policy: the policy is invalid: 1 violation"
+FAILED_LINE = "muster check: error: {}\n\nmuster: FAILED\n"
+NOTICE = "_Report truncated"
+
+
+def stamp(epoch_ms: int) -> str:
+    """A JUnit timestamp in UTC without a zone, to the millisecond."""
+    moment = datetime.fromtimestamp(epoch_ms // 1000, timezone.utc)
+    return moment.strftime("%Y-%m-%dT%H:%M:%S") + f".{epoch_ms % 1000:03d}"
+
+
+def junit_xml(suite: str, start_ms: int, passed: int = 1, skipped: int = 0) -> str:
+    cases = [f'<testcase name="passes{nr}" classname="{suite}" time="0.5"/>' for nr in range(passed)]
+    cases += [f'<testcase name="skips{nr}" classname="{suite}"><skipped/></testcase>' for nr in range(skipped)]
+    return (
+        f'<?xml version="1.0" encoding="UTF-8"?>\n<testsuite name="{suite}" tests="{passed + skipped}" failures="0"'
+        f' errors="0" skipped="{skipped}" timestamp="{stamp(start_ms)}" hostname="localhost" time="2.0">'
+        f"{''.join(cases)}</testsuite>\n"
+    )
+
+
+def jacoco_xml(start_ms: int, dump_ms: int) -> str:
+    """A JaCoCo report with one covered line in each of the three source files."""
+    files = (("billing", "Engine.java"), ("auth", "Token.java"), ("codec", "Parser.java"))
+    body = "".join(
+        f'<package name="org/example/app/{folder}"><sourcefile name="{name}">'
+        '<line nr="1" mi="0" ci="3" mb="0" cb="0"/><counter type="LINE" missed="0" covered="1"/>'
+        "</sourcefile></package>"
+        for folder, name in files
+    )
+    session = f'<sessioninfo id="localhost-c0de" start="{start_ms}" dump="{dump_ms}"/>'
+    return f'<?xml version="1.0" encoding="UTF-8"?>\n<report name="app">{session}{body}</report>\n'
+
+
+MUTATION_REPORT = (
+    '<?xml version="1.0" encoding="UTF-8"?>\n<mutations partial="true">\n'
+    "<mutation detected='true' status='KILLED' numberOfTestsRun='1'><sourceFile>Engine.java</sourceFile>"
+    "<mutatedClass>org.example.app.billing.Engine</mutatedClass><mutatedMethod>apply</mutatedMethod>"
+    "<methodDescription>(I)I</methodDescription><lineNumber>1</lineNumber>"
+    "<mutator>org.pitest.mutationtest.engine.gregor.mutators.MathMutator</mutator>"
+    "<indexes><index>5</index></indexes><blocks><block>0</block></blocks><killingTest/>"
+    "<description>replaced addition with subtraction</description></mutation>\n</mutations>\n"
+)
+
+
+@dataclass
+class Run:
+    code: int
+    out: str
+    err: str
+    env: dict | None
+    summary: str
+
+    @property
+    def names(self) -> list[str]:
+        return [item["name"] for item in self.env["sections"]]
+
+    def section(self, name: str) -> dict:
+        return next(item for item in self.env["sections"] if item["name"] == name)
+
+    @property
+    def verdicts(self) -> dict[str, str]:
+        return {item["name"]: item["verdict"] for item in self.env["sections"]}
+
+    @property
+    def last_line(self) -> str:
+        return self.out.splitlines()[-1]
+
+
+def stand_in(outcome: str):
+    """The `run` of a section that ends as `outcome` says: pass, violation, input (an input error),
+    fatal (a FatalError) or bug (an exception)."""
+
+    def run(args, cfg, rep):
+        rep.verdict = f"{rep.name}: {outcome}"
+        rep.md = [f"## {rep.name}", "", outcome]
+        if outcome == "violation":
+            rep.violated("Gate", f"{rep.name} below the gate")
+        elif outcome == "input":
+            rep.errored("Input", f"{rep.name} input missing")
+        elif outcome == "fatal":
+            raise FatalError(f"{rep.name} cannot run")
+        elif outcome == "bug":
+            raise RuntimeError(f"{rep.name} broke")
+
+    return cli.Analysis(run, "stand-in section")
+
+
+class CheckCase(unittest.TestCase):
+    """A git repository whose profile lists every section, on branch `feature` with nothing
+    committed since `main`, after a test run; a separate working directory."""
+
+    def setUp(self):
+        self.enterContext(mock.patch.dict(os.environ))
+        for key in [key for key in os.environ if key.startswith("GIT_") or key == "GITHUB_STEP_SUMMARY"]:
+            del os.environ[key]
+        os.environ["GIT_CONFIG_GLOBAL"] = os.devnull
+        os.environ["GIT_CONFIG_NOSYSTEM"] = "1"
+        self.root = Path(os.path.realpath(self.enterContext(tempfile.TemporaryDirectory())))
+        os.environ["GIT_CEILING_DIRECTORIES"] = str(self.root)
+        self.repo = self.root / "repo"
+        self.work = self.root / "work"
+        self.work.mkdir()
+        self.enterContext(contextlib.chdir(self.work))
+        self.json_out = self.work / "out.json"
+        self.summary = self.work / "summary.md"
+        self.default = self.repo / "build" / "muster" / "check.md"
+        until = (policy.utc_today() + timedelta(days=10)).isoformat()
+        self.write(".gitignore", "build/\n")
+        self.write("muster.toml", PROFILE)
+        self.write("policy/critical.txt", CRITICAL)
+        self.write("policy/standard.txt", "codec/*\n")
+        self.write("policy/exemptions.txt", f"auth/Token.java | rename only | {until}\n")
+        self.write("policy/targets.txt", "billing/Engine.java\n")
+        for path in (ENGINE, TOKEN, PARSER):
+            self.write(path, f"class {Path(path).stem} {{\n    int field;\n}}\n")
+        for name in ("billing/EngineTest.java", "codec/ParserTest.java"):
+            self.write(f"{TESTS}/{name}", f"class {Path(name).stem} {{}}\n")
+        self.git("init", "-q")
+        self.git("symbolic-ref", "HEAD", "refs/heads/main")
+        self.git("add", "-A")
+        self.git("commit", "-q", "-m", "first")
+        self.git("checkout", "-q", "-b", "feature")
+        self.measure()
+
+    def git(self, *args: str) -> str:
+        proc = subprocess.run(["git", *IDENTITY, *args], cwd=self.repo, check=True, capture_output=True)
+        return proc.stdout.decode("utf-8").strip()
+
+    def write(self, path: str, content) -> Path:
+        file = self.repo / path
+        file.parent.mkdir(parents=True, exist_ok=True)
+        file.write_bytes(content.encode("utf-8") if isinstance(content, str) else content)
+        return file
+
+    def edit(self, path: str, old: str, new: str) -> None:
+        text = (self.repo / path).read_bytes().decode("utf-8")
+        self.assertIn(old, text)
+        self.write(path, text.replace(old, new, 1))
+
+    def sections(self, value: str) -> None:
+        """Set check.sections of the profile to the TOML `value`."""
+        self.edit("muster.toml", f"sections = {ALL}", f"sections = {value}")
+
+    def measure(self) -> None:
+        """`policy --snapshot`, then the reports of a test run that starts right after it."""
+        code, out, err = self.main("policy", "--snapshot")
+        self.assertEqual(code, 0, out + err)
+        created = json.loads((self.repo / SNAPSHOT).read_bytes())["created_epoch_ms"]
+        self.write(JACOCO, jacoco_xml(created + 100, created + 60_000))
+        self.write(f"{RESULTS}/TEST-{SUITES[0]}.xml", junit_xml(SUITES[0], created + 1000, passed=2, skipped=1))
+        self.write(f"{RESULTS}/TEST-{SUITES[1]}.xml", junit_xml(SUITES[1], created + 2000))
+        self.write(PIT, MUTATION_REPORT)
+
+    def main(self, *argv: str) -> tuple[int, str, str]:
+        out, err = io.StringIO(), io.StringIO()
+        with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
+            code = cli.main(["--repo", str(self.repo), *argv])
+        return code, out.getvalue(), err.getvalue()
+
+    def command(self, *argv: str, summary: bool = True) -> Run:
+        """Run argv with --json-out and, with `summary`, --summary-file, both removed first."""
+        self.json_out.unlink(missing_ok=True)
+        self.summary.unlink(missing_ok=True)
+        files = ["--json-out", str(self.json_out)] + (["--summary-file", str(self.summary)] if summary else [])
+        code, out, err = self.main(*argv[:1], *files, *argv[1:])
+        env = json.loads(self.json_out.read_bytes().decode("ascii")) if self.json_out.exists() else None
+        text = self.summary.read_bytes().decode("utf-8") if self.summary.exists() else ""
+        return Run(code, out, err, env, text)
+
+    def check(self, *options: str, summary: bool = True) -> Run:
+        return self.command("check", *options, summary=summary)
+
+    def assert_usage(self, run: Run, kind: str, message: str | None = None) -> None:
+        """Exit 2 before any section, with an error of `kind` (and `message`)."""
+        self.assertEqual((run.code, run.env["error"]["kind"], run.env["sections"]), (2, kind, []), run.err)
+        if message is not None:
+            self.assertEqual(run.env["error"]["message"], message)
+
+
+class SelectionTest(CheckCase):
+    def test_skip_and_only(self):
+        cases = (
+            ((), list(SECTIONS)),
+            (("--only", "tests,loc"), ["loc", "tests"]),
+            (("--only", "policy"), ["policy"]),
+            (("--skip", "coverage, mutation"), ["policy", "duration", "loc", "tests"]),
+        )
+        for options, names in cases:
+            with self.subTest(options=options):
+                run = self.check(*options)
+                self.assertEqual((run.code, run.names), (0, names), run.out + run.err)
+
+    def test_rules_of_the_selection(self):
+        self.sections('["loc", "tests"]')
+        cases = (
+            (("--only", "loc,coverage"), "--only: coverage is not in check.sections"),
+            (("--skip", "tests,loc"), "no section left to run"),
+            (("--skip", "tests", "--baseline", "5"), "--baseline needs the tests section"),
+            (("--only", "loc", "--baseline", "base.json"), "--baseline needs the tests section"),
+        )
+        for options, message in cases:
+            with self.subTest(options=options):
+                self.assert_usage(self.check(*options), "usage", message)
+
+    def test_skip_of_a_section_that_is_not_listed_has_no_effect(self):
+        self.sections('["loc", "tests"]')
+        run = self.check("--skip", "coverage,mutation")
+        self.assertEqual((run.code, run.names), (0, ["loc", "tests"]))
+
+    def test_sections_run_in_the_canonical_order(self):
+        self.sections('["tests", "loc", "policy"]')
+        self.assertEqual(self.check().names, ["policy", "loc", "tests"])
+
+    def test_unknown_name(self):
+        expected = "unknown section 'bogus' (choose from policy, coverage, duration, loc, tests, mutation)"
+        for options in (("--skip", "bogus"), ("--only", "loc,bogus")):
+            with self.subTest(options=options):
+                run = self.check(*options)
+                self.assert_usage(run, "usage")
+                self.assertIn(expected, run.env["error"]["message"])
+        with self.assertRaises(argparse.ArgumentTypeError) as caught:
+            check.section_names("policy,Policy")
+        self.assertIn("unknown section 'Policy'", str(caught.exception))
+
+    def test_skip_and_only_together(self):
+        self.assert_usage(self.check("--skip", "loc", "--only", "tests"), "usage")
+
+    def test_missing_key(self):
+        self.edit("muster.toml", f"[check]\nsections = {ALL}\n", "")
+        self.assert_usage(self.check(), "config", "muster.toml: missing key check.sections")
+
+    def test_name_twice(self):
+        self.sections('["loc", "tests", "loc"]')
+        self.assert_usage(self.check(), "config")
+
+
+class ValidationTest(CheckCase):
+    def test_invalid_policy_is_the_policy_section_whatever_runs(self):
+        self.write("policy/critical.txt", CRITICAL + "gone/**\n")
+        alone = self.command("policy")
+        self.assertEqual((alone.code, alone.env["error"]["message"]), (2, "the policy is invalid: 1 violation"))
+        for options in ((), ("--skip", "policy"), ("--only", "loc")):
+            with self.subTest(options=options):
+                run = self.check(*options)
+                self.assertEqual((run.code, run.names), (2, ["policy"]), run.err)
+                self.assertEqual(run.env["error"], {"kind": "policy", "message": INVALID})
+                self.assertEqual(run.section("policy"), alone.section("policy"))
+                self.assertEqual(run.section("policy")["verdict_text"], "policy: INVALID (1 violation)")
+                self.assertTrue(run.summary.startswith("## Policy\n\n**INVALID**: 1 violation.\n"), run.summary)
+                self.assertTrue(run.summary.endswith(FAILED_LINE.format(INVALID)), run.summary)
+        self.sections('["loc", "tests"]')  # also when the list does not name it
+        self.assertEqual(self.check().names, ["policy"])
+
+    def test_missing_key_exits_two_without_a_section(self):
+        self.edit("muster.toml", f'base = "{APP}"\n', "")
+        self.assert_usage(self.check("--skip", "policy"), "config", "muster.toml: missing key zones.base")
+
+    def test_profile_without_zones(self):
+        self.edit("muster.toml", f'[zones]\nbase = "{APP}"\n', "[zones]\n")
+        for key in ("critical", "standard", "exemptions"):
+            self.edit("muster.toml", f'{key} = "policy/{key}.txt"\n', "")
+        self.edit("muster.toml", "[zones]\n", "")
+        self.sections('["loc", "tests"]')
+        self.assert_usage(self.check(), "config", "muster.toml: missing key zones.base")
+        for name in ("loc", "tests"):
+            with self.subTest(command=name):
+                self.assertEqual(self.command(name).code, 0)
+
+    def test_policy_is_checked_once(self):
+        with mock.patch("muster.policy.check_policy", wraps=policy.check_policy) as spy:
+            run = self.check("--skip", "policy")
+        self.assertEqual((run.code, spy.call_count), (0, 1), run.out + run.err)
+        self.assertEqual(run.names, ["coverage", "duration", "loc", "tests", "mutation"])
+        self.assertEqual((run.section("coverage")["verdict"], run.section("mutation")["verdict"]), ("pass", "pass"))
+
+    def test_every_section_judges_by_the_first_day(self):
+        first = policy.utc_today()
+        self.write("policy/exemptions.txt", f"auth/Token.java | rename only | {first.isoformat()}\n")
+        self.measure()
+        days = []
+
+        def clock():  # the next day from the second call on: the exemption would have expired
+            days.append(first if not days else first + timedelta(days=1))
+            return days[-1]
+
+        with mock.patch("muster.policy.utc_today", side_effect=clock):
+            run = self.check()
+        self.assertEqual((run.code, len(days)), (0, 1), run.out + run.err)
+        exemption = [{"path": TOKEN, "until": first.isoformat()}]
+        self.assertEqual(run.section("policy")["data"]["exemptions"], exemption)
+        self.assertEqual(run.section("coverage")["data"]["exemptions"]["expiring"], [TOKEN])
+        self.assertEqual(run.section("mutation")["verdict"], "pass")
+
+
+class PolicyChangesTest(CheckCase):
+    def test_policy_dropped_from_the_list_runs_from_the_profile_at_the_merge_base(self):
+        self.sections('["loc", "tests"]')
+        run = self.check("--base", "main")
+        self.assertEqual((run.code, run.names), (0, ["policy", "loc", "tests"]), run.out + run.err)
+        removed = [flag["id"] for flag in run.env["flags"] if flag["kind"] == "section-removed"]
+        names = ("policy", "coverage", "duration", "mutation")
+        self.assertEqual(sorted(removed), sorted(f"section-removed:muster.toml:{name}#1" for name in names))
+        self.assertEqual({flag["section"] for flag in run.env["flags"]}, {"policy"})
+        for options in (("--skip", "policy"), ("--only", "loc")):
+            with self.subTest(options=options):
+                run = self.check("--base", "main", *options)
+                self.assertNotIn("policy", run.names)
+                self.assertEqual(run.env["flags"], [])
+
+    def test_without_a_merge_base_only_the_current_list_counts(self):
+        self.sections('["loc", "tests"]')
+        run = self.check("--base", "no-such-ref")
+        self.assertEqual((run.code, run.names), (0, ["loc", "tests"]))
+
+
+class IsolationTest(CheckCase):
+    def test_input_error_of_one_section(self):
+        (self.repo / PIT).unlink()
+        run = self.check()
+        self.assertEqual((run.code, run.env["error"]), (0, None), run.err)
+        self.assertEqual(run.section("mutation")["errors"], [f"no PIT report at {PIT}"])
+        verdicts = {name: "pass" for name in SECTIONS} | {"mutation": "error"}
+        self.assertEqual(run.verdicts, verdicts)
+        self.assertEqual(self.check("--fail-on-error").code, 1)
+
+    def test_fatal_error_of_one_section(self):
+        rows = (("coverage", JACOCO, "Coverage"), ("mutation", PIT, "Mutation testing"))
+        for name, path, title in rows:
+            with self.subTest(section=name):
+                self.git("checkout", "-q", "--", "muster.toml")
+                self.edit("muster.toml", f'report = "{path}"\n', "")
+                run = self.check()
+                key = f"{name}.report"
+                message = f"muster.toml: missing key {key}"
+                self.assertEqual(run.code, 2, run.out + run.err)
+                self.assertEqual(run.env["error"], {"kind": "config", "message": f"{name}: {message}"})
+                self.assertEqual(run.verdicts, {other: "pass" for other in SECTIONS} | {name: "error"})
+                failed = run.section(name)
+                state = (failed["data"], failed["errors"], failed["violation"], failed["verdict_text"])
+                self.assertEqual(state, ({}, [message], False, f"{name}: ERROR ({message})"))
+                block = f"## {title}\n\n**ERROR**: the section could not run:\n\n- `{message}`\n\n"
+                self.assertIn(block, run.summary)
+                self.assertIn(f"::error title={title}::{message}\n{name}: ERROR ({message})\n", run.out)
+                self.assertTrue(run.summary.endswith(FAILED_LINE.format(f"{name}: {message}")), run.summary)
+
+    def test_bug_of_one_section(self):
+        clean = self.check().verdicts
+        with mock.patch.dict(cli.ANALYSES, {"loc": stand_in("bug")}):  # its Markdown so far is "## loc"
+            run = self.check()
+        message = "internal error: RuntimeError: loc broke"
+        self.assertEqual((run.code, run.env["error"]), (3, {"kind": "internal", "message": f"loc: {message}"}))
+        self.assertIn("Traceback (most recent call last)", run.err)
+        self.assertIn("RuntimeError: loc broke", run.err)
+        self.assertEqual(run.verdicts, clean | {"loc": "error"})
+        self.assertNotIn("## loc\n", run.summary)
+        self.assertIn(f"## Lines of code\n\n**ERROR**: the section could not run:\n\n- `{message}`\n", run.summary)
+        self.assertEqual(run.section("loc")["errors"], [message])
+
+    def test_data_that_json_cannot_carry(self):
+        def run(args, cfg, rep):
+            rep.data["seconds"] = float("nan")
+            rep.flag("budget", "info", None, ("1/1",), "a flag of the section")
+            rep.annotate("warning", "Duration", "partial")
+            rep.verdict = "duration: PASS"
+
+        with mock.patch.dict(cli.ANALYSES, {"duration": cli.Analysis(run, "stand-in section")}):
+            result = self.check()
+        self.assertEqual(result.code, 3)
+        self.assertEqual(result.verdicts, {name: "pass" for name in SECTIONS} | {"duration": "error"})
+        self.assertTrue(result.env["error"]["message"].startswith("duration: internal error: ValueError: "))
+        self.assertEqual((result.section("duration")["data"], result.env["flags"]), ({}, []))
+        self.assertNotIn("partial", result.out)
+
+    def test_mixed_outcomes(self):
+        bug = {"kind": "internal", "message": "tests: internal error: RuntimeError: tests broke"}  # first of two
+        fatal = {"kind": "usage", "message": "coverage: coverage cannot run"}  # first of two
+        # (outcome of each section that does not pass, options, exit, error, verdict of each such section)
+        cases = (
+            ({"duration": "fatal", "tests": "bug", "mutation": "bug"}, (), 3, bug, "error error error"),
+            ({"coverage": "fatal", "loc": "violation", "mutation": "fatal"}, ("--strict",), 2, fatal,
+             "error fail error"),  # fmt: skip
+            ({"loc": "violation", "tests": "input"}, ("--strict-only", "loc"), 1, None, "fail error"),
+            ({"tests": "input"}, ("--fail-on-error",), 1, None, "error"),
+            ({"loc": "violation", "tests": "input"}, (), 0, None, "warn error"),
+            ({"loc": "violation"}, ("--strict",), 1, None, "fail"),
+            ({"loc": "violation"}, (), 0, None, "warn"),
+        )
+        for outcomes, options, code, error, verdicts in cases:
+            table = {name: stand_in(outcomes.get(name, "pass")) for name in SECTIONS}
+            with self.subTest(outcomes=outcomes, options=options), mock.patch.dict(cli.ANALYSES, table):
+                run = self.check(*options)
+                self.assertEqual((run.code, run.env["error"]), (code, error), run.out + run.err)
+                expected = {name: "pass" for name in SECTIONS}
+                expected |= dict(zip([name for name in SECTIONS if name in outcomes], verdicts.split()))
+                self.assertEqual(run.verdicts, expected)
+                worst = max(expected.values(), key=report.VERDICT_RANK.__getitem__)
+                self.assertEqual(run.env["verdict"], "error" if code in (2, 3) else worst)
+
+    def test_first_error_of_the_winning_class(self):
+        rows = (
+            ("loc", 2, ("config", "loc: first")),
+            ("tests", 3, ("internal", "tests: second")),
+            ("mutation", 3, ("internal", "mutation: third")),
+        )
+        outcomes = [check.Outcome(Report(name, code=code), error) for name, code, error in rows]
+        self.assertEqual(check.result(outcomes), (3, ("internal", "tests: second")))
+        self.assertEqual(check.result(outcomes[:1]), (2, ("config", "loc: first")))
+
+
+class SameAsCommandTest(CheckCase):
+    """With a valid profile, a section of check is the section of its own command, with the same
+    options and inputs: its dict in the envelope, its flags and its Markdown."""
+
+    def assert_same(self, name: str, *options: str) -> None:
+        alone = self.command(name, *options)
+        run = self.check("--only", name, *options)
+        self.assertEqual((alone.code, run.code), (0, 0), alone.out + alone.err + run.out + run.err)
+        self.assertEqual(run.env["sections"], alone.env["sections"])
+        self.assertEqual(run.env["flags"], alone.env["flags"])
+        self.assertEqual(run.summary, alone.summary + "muster: PASSED\n")
+        self.assertEqual(run.out, alone.out + "muster: PASSED\n")
+
+    def test_policy(self):
+        self.write("policy/standard.txt", "codec/*\nqueue/*\n")
+        self.write(f"{APP}/queue/Worker.java", "class Worker {}\n")
+        self.assert_same("policy", "--base", "main")
+
+    def test_coverage(self):
+        self.assert_same("coverage", "--base", "main")
+
+    def test_duration(self):
+        self.assert_same("duration")
+
+    def test_loc(self):
+        self.write(f"{TESTS}/billing/LedgerTest.java", "class LedgerTest {\n    int count;\n}\n")
+        self.assert_same("loc", "--base", "main")
+
+    def test_tests(self):
+        self.write(f"{TESTS}/billing/LedgerTest.java", "class LedgerTest {\n    @Disabled\n    void old() {}\n}\n")
+        self.edit("muster.toml", "[output]", "[[language]]\nname = \"java\"\nskip_patterns = ['@Disabled']\n\n[output]")
+        self.assert_same("tests", "--base", "main", "--baseline", "9")
+
+    def test_mutation(self):
+        self.assert_same("mutation")
+
+
+class FinalLineTest(CheckCase):
+    def test_passed_and_failed(self):
+        run = self.check()
+        self.assertEqual((run.code, run.last_line), (0, "muster: PASSED"))
+        self.assertTrue(run.summary.endswith("\n\nmuster: PASSED\n"), run.summary)
+        (self.repo / PIT).unlink()  # an input error: still exit 0
+        run = self.check()
+        self.assertEqual((run.code, run.last_line), (0, "muster: PASSED"))
+        run = self.check("--fail-on-error")
+        self.assertEqual((run.code, run.last_line), (1, "muster: FAILED"))
+        self.assertTrue(run.summary.endswith("\n\nmuster: FAILED\n"), run.summary)
+
+    def test_json_format_puts_it_only_in_the_summary(self):
+        run = self.check("--format", "json")
+        self.assertEqual(json.loads(run.out)["exit_code"], 0)
+        self.assertNotIn("muster: PASSED", run.out)
+        self.assertTrue(run.summary.endswith("\n\nmuster: PASSED\n"), run.summary)
+
+    def test_json_out_that_cannot_be_written(self):
+        taken = self.work / "taken"
+        taken.mkdir()
+        code, out, err = self.main("check", "--json-out", str(taken), "--summary-file", str(self.summary))
+        self.assertEqual((code, out.splitlines()[-1]), (2, "muster: FAILED"))
+        self.assertIn("cannot write --json-out", err)
+        text = self.summary.read_bytes().decode("utf-8")
+        self.assertTrue(text.endswith("\n\nmuster: FAILED\n"), text)
+        self.assertNotIn("PASSED", out + text)
+
+    def test_failure_before_the_sections(self):
+        missing = "muster.toml: missing key zones.base"
+        cases = (
+            ("argv", PROFILE, ("--bogus",), None),
+            ("profile", "bogus = 1\n" + PROFILE, (), "muster.toml: unknown key bogus"),
+            ("validation", PROFILE.replace(f'base = "{APP}"\n', ""), (), missing),
+        )
+        for name, profile, options, message in cases:
+            with self.subTest(failure=name):
+                self.write("muster.toml", profile)
+                run = self.check(*options)
+                self.assertEqual((run.code, run.last_line), (2, "muster: FAILED"))
+                self.assertTrue(run.summary.startswith("muster check: error: "), run.summary)
+                self.assertTrue(run.summary.endswith("\n\nmuster: FAILED\n"), run.summary)
+                self.assertEqual(run.summary.count("\n\n"), 1)
+                if message is not None:
+                    self.assertEqual(run.summary, FAILED_LINE.format(message))
+        self.default.parent.mkdir(parents=True, exist_ok=True)
+        self.default.write_bytes(b"old\n")
+        run = self.check(summary=False)  # the validation fails: check.md is known by then
+        self.assertEqual(self.default.read_bytes().decode("ascii"), FAILED_LINE.format(missing))
+        self.assertEqual(run.last_line, "muster: FAILED")
+
+    def test_default_summary(self):
+        self.default.parent.mkdir(parents=True, exist_ok=True)
+        self.default.write_bytes(b"old\n")
+        run = self.check(summary=False)
+        text = self.default.read_bytes().decode("utf-8")
+        self.assertEqual(run.code, 0)
+        self.assertTrue(text.startswith("## Policy\n"), text)
+        self.assertTrue(text.endswith("\n\nmuster: PASSED\n"), text)
+
+    def test_summary_that_cannot_be_written(self):
+        taken = self.work / "taken"
+        taken.mkdir()
+        code, out, err = self.main("check", "--summary-file", str(taken))
+        self.assertEqual(code, 2)
+        self.assertIn(f"cannot write the summary {taken}", err)
+        verdicts = [line for line in out.splitlines() if not line.startswith("::")]
+        self.assertEqual(len(verdicts), len(SECTIONS) + 1)
+        self.assertEqual(verdicts[-1], "muster: FAILED")
+
+
+class FinalLineRoomTest(CheckCase):
+    """The summary keeps room for the final line: a check run that starts below the cap less the
+    reserve never ends above the cap, however many sections are cut."""
+
+    CAP = 4 * FINAL_LINE_RESERVE
+
+    def run_near_the_cap(self, size: int) -> str:
+        self.summary.write_bytes(b"x" * (size - 1) + b"\n" if size else b"")
+        with mock.patch.object(report, "SUMMARY_CAP_BYTES", self.CAP):
+            code, out, err = self.main("check", "--summary-file", str(self.summary))
+        self.assertEqual((code, out.splitlines()[-1]), (0, "muster: PASSED"), out + err)
+        self.assertEqual(len([line for line in out.splitlines() if not line.startswith("::")]), len(SECTIONS) + 1)
+        return self.summary.read_bytes().decode("utf-8")
+
+    def test_below_the_cap_less_the_reserve(self):
+        for size in range(0, self.CAP - FINAL_LINE_RESERVE, 500):
+            with self.subTest(size=size):
+                text = self.run_near_the_cap(size)
+                self.assertLessEqual(len(text.encode("utf-8")), self.CAP)
+                self.assertTrue(text.endswith("\n\nmuster: PASSED\n"), text[-200:])
+                self.assertLessEqual(text.count(NOTICE), 1)
+        self.assertEqual(self.run_near_the_cap(self.CAP - FINAL_LINE_RESERVE - 1).count(NOTICE), 1)
+
+    def test_above_it_the_final_line_is_still_whole(self):
+        text = self.run_near_the_cap(self.CAP + 10)
+        self.assertTrue(text.endswith("muster: PASSED\n"), text[-200:])
+        self.assertEqual(text.count(NOTICE), 1)
+
+
+class BaselineRoundTripTest(CheckCase):
+    def baseline_section(self, *argv: str) -> dict:
+        """The tests section of a run of argv against the baseline a.json."""
+        code, out, err = self.main(*argv, "--baseline", "a.json", "--format", "json")
+        self.assertEqual(code, 0, err)
+        return next(item for item in json.loads(out)["sections"] if item["name"] == "tests")
+
+    def assert_round_trip(self) -> None:
+        for argv in (("tests",), ("check", "--only", "tests")):
+            with self.subTest(argv=argv):
+                section = self.baseline_section(*argv)
+                self.assertEqual(section["errors"], [])
+                self.assertEqual(section["data"]["drop"], {"executed": 0, "skipped_rise": 0})
+                self.assertEqual(section["data"]["baseline"]["executed"], 3)
+
+    def test_check_envelope(self):
+        self.assertEqual(self.main("check", "--json-out", "a.json")[0], 0)
+        self.assert_round_trip()
+
+    def test_check_envelope_of_exit_two_with_a_finished_tests_section(self):
+        self.edit("muster.toml", f'report = "{JACOCO}"\n', "")
+        self.assertEqual(self.main("check", "--json-out", "a.json")[0], 2)
+        self.git("checkout", "-q", "--", "muster.toml")
+        self.assert_round_trip()
+
+    def test_check_envelope_with_an_isolated_tests_section(self):
+        with mock.patch.dict(cli.ANALYSES, {"tests": stand_in("fatal")}):
+            self.assertEqual(self.main("check", "--json-out", "a.json")[0], 2)
+        section = self.baseline_section("tests")
+        self.assertEqual(section["errors"], ["a.json: the tests section has no counts"])
+
+
+if __name__ == "__main__":
+    unittest.main()

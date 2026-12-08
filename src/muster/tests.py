@@ -38,6 +38,7 @@ from muster.paths import SourceSets, path_key, resolve_glob, source_sets
 from muster.report import ENVELOPE_SCHEMA_VERSION, Report, ReportError, code_span, md_path, one_line, shown_names
 
 HELP = "test totals, their drop against a baseline and the skip markers added (flags, never a gate)"
+HEADING = "## Tests"
 TITLE = "Tests"
 TEXT_CHARS = 200  # of a marker line in the Markdown and in a flag detail; the data keeps it whole
 MARKERS_SHOWN = 100  # skip markers listed in the Markdown
@@ -394,7 +395,7 @@ def run(args: argparse.Namespace, cfg: Config, rep: Report) -> None:
     drop = _drop(baseline, totals, readable)
     findings = _count_findings(baseline, drop, totals)
 
-    rep.md = ["## Tests", ""]
+    rep.md = [HEADING, ""]
     if totals is not None:
         rep.md += [f"{_totals_text(totals)}.", ""]
     elif not files:

@@ -33,6 +33,7 @@ from muster.report import FatalError, Report, ReportError, code_span, md_path, p
 from muster.zones import zone_sort_key
 
 HELP = "global floor, zones table and the critical delta gate"
+HEADING = "## Coverage"
 EXPIRY_WARN_DAYS = 7  # an exemption that ends within this many days, today included, gets a warning
 UNCOVERED_FILES_CAP = 50
 UNCOVERED_ITEMS_CAP = 40
@@ -198,7 +199,7 @@ def _errored(rep: Report, errors: list[str], data: dict) -> None:
         rep.errored("Coverage", error)
     rep.evaluated = False
     rep.data = {"outcome": "error", **data}
-    rep.md = ["## Coverage", "", "**ERROR**: the inputs could not be read, no verdict:", ""]
+    rep.md = [HEADING, "", "**ERROR**: the inputs could not be read, no verdict:", ""]
     rep.md.extend(f"- {code_span(error)}" for error in errors)
     rep.verdict = f"coverage: ERROR ({errors[0]})"
 
@@ -209,7 +210,7 @@ def _not_evaluated(rep: Report, problems: list[str], data: dict, note: str) -> N
         rep.violation = True
         rep.violations.extend(problems)
     rep.data = {"outcome": "not-evaluated", "reasons": problems, **data}
-    rep.md = ["## Coverage", "", "**Coverage not evaluated** (filtered or stale run, or missing inputs):", ""]
+    rep.md = [HEADING, "", "**Coverage not evaluated** (filtered or stale run, or missing inputs):", ""]
     rep.md.extend(f"- {code_span(p)}" for p in problems)
     rep.annotate("warning", "Coverage", "coverage not evaluated: " + "; ".join(problems))
     rep.verdict = "coverage: NOT EVALUATED (" + "; ".join(problems) + note + ")"
@@ -220,13 +221,12 @@ def run(args: argparse.Namespace, cfg: Config, rep: Report) -> None:
     if args.base is not None and args.diff_file is not None:
         raise FatalError("--base and --diff-file cannot be used together")
     _require(cfg, args.no_freshness)
-    today = args.today or policy.utc_today()
-    checked = policy.check_policy(args, cfg, today)
+    checked, today = policy.checked(args, cfg)
     if checked.violations:
         raise policy.report_invalid(
             rep,
             checked.violations,
-            heading="## Coverage",
+            heading=HEADING,
             verdict="coverage: NOT EVALUATED (invalid policy: {count})",
             message="the policy is invalid: {count}",
             summary="**NOT EVALUATED**: invalid policy, {count}.",
@@ -303,7 +303,7 @@ def _evaluate(
     line_ok = ratio(total["line"]) is None or ratio(total["line"]) >= floor["line"]
     branch_ok = ratio(total["branch"]) is None or ratio(total["branch"]) >= floor["branch"]
     floor_ok = line_ok and branch_ok
-    rep.md = ["## Coverage", ""]
+    rep.md = [HEADING, ""]
     rep.md.append(
         f"**Global floor** ({floor_line} line / {floor_branch} branch): line {pct(total['line'])}"
         f" ({frac(total['line'])}), branch {pct(total['branch'])} ({frac(total['branch'])})"

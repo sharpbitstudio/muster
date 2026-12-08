@@ -2,7 +2,10 @@
 JSON envelope.
 
 Annotations use the GitHub workflow command syntax; the summary is capped in bytes so that it fits
-the step summary. The envelope has the same shape for every command and every exit code.
+the step summary. A write can keep a reserve free under the cap, for a line that must come after it
+whole: `check` keeps FINAL_LINE_RESERVE for its final line. A summary that is already above the cap
+less the reserve when a run starts still gets that line whole, past the cap (a known limitation).
+The envelope has the same shape for every command and every exit code.
 """
 
 from __future__ import annotations
@@ -18,6 +21,8 @@ from muster import __version__
 from muster.flags import Flag, with_ids
 
 SUMMARY_CAP_BYTES = 900 * 1024
+# Kept free under the cap for the final line of `check`: room for that line and one truncation notice.
+FINAL_LINE_RESERVE = 1024
 ENVELOPE_SCHEMA_VERSION = 1
 # Worst last: the top-level verdict of several sections is the one with the highest rank.
 VERDICT_RANK = {"pass": 0, "not-evaluated": 1, "warn": 2, "fail": 3, "error": 4}
@@ -58,6 +63,7 @@ class Report:
     evaluated: bool = True  # False when the section could not judge (a missing base, no measurement)
     warned: bool = False  # an annotation of level warning or error was made
     flags: list[Flag] = field(default_factory=list)
+    code: int | None = None  # the section's own exit code in a check run; None: the code of the run
 
     def annotate(self, level: str, title: str, message: str) -> None:
         self.warned = self.warned or level in ("warning", "error")
@@ -99,12 +105,13 @@ class Report:
         return "pass"
 
     def section(self, exit_code: int = 0) -> dict:
-        """The section as the envelope carries it."""
+        """The section as the envelope carries it; its verdict comes from its own code when it has
+        one, else from `exit_code`, the code of the run."""
         return {
             "name": self.name,
             "strict": self.strict,
             "violation": self.violation,
-            "verdict": self.section_verdict(exit_code),
+            "verdict": self.section_verdict(exit_code if self.code is None else self.code),
             "verdict_text": self.verdict,
             "violations": list(self.violations),
             "errors": list(self.errors),
@@ -128,11 +135,16 @@ def cap_markdown(text: str, budget: int) -> str:
     return cut + notice
 
 
-def write_markdown(path: Path, text: str, append: bool = True) -> None:
+def write_markdown(path: Path, text: str, append: bool = True, reserve: int = 0, *, capped: bool = True) -> bool:
+    """Append `text` to the summary, or overwrite it; returns whether the text was truncated. A
+    capped write keeps `reserve` bytes free under SUMMARY_CAP_BYTES, counting what the file
+    already holds when it is appended to; an uncapped one writes the text whole."""
     path.parent.mkdir(parents=True, exist_ok=True)
     used = path.stat().st_size if append and path.exists() else 0
+    shown = cap_markdown(text, max(0, SUMMARY_CAP_BYTES - reserve - used)) if capped else text
     with open(path, "a" if append else "w", encoding="utf-8", newline="\n") as fh:
-        fh.write(cap_markdown(text, max(0, SUMMARY_CAP_BYTES - used)))
+        fh.write(shown)
+    return shown != text
 
 
 def md_path(text: str) -> str:

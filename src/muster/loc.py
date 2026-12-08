@@ -45,6 +45,7 @@ from muster.paths import group_of, in_loc_set, loc_set
 from muster.report import Report, ReportError, code_span, md_path, one_line
 
 HELP = "lines of code: main, test, test-support (trend only)"
+HEADING = "## Lines of code"
 GROUPS = ("main", "test", "test-support")
 NO_EXTENSION = "(no extension)"
 
@@ -240,7 +241,7 @@ def run(args: argparse.Namespace, cfg: Config, rep: Report) -> None:
         errors.append(
             f"{ext}: {count} file(s) of the LOC set have no language and are not counted (e.g. {example[ext]})"
         )
-    rep.md = ["## Lines of code", "", "Lines of code (without blank and comment-only lines); a trend, not a gate.", ""]
+    rep.md = [HEADING, "","Lines of code (without blank and comment-only lines); a trend, not a gate.", ""]
     rep.md += ["| group | files | LOC |", "|---|---:|---:|"]
     for name, acc in groups.items():
         rep.md.append(f"| {name} | {acc['files']} | {acc['loc']} |")

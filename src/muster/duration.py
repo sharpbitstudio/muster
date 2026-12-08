@@ -29,6 +29,7 @@ from muster.paths import resolve_glob
 from muster.report import Report, ReportError, code_span, md_path, one_line
 
 HELP = "test task duration against the budget"
+HEADING = "## Duration"
 SPAN_NOTE = "; JUnit span, a lower bound: a file left over from an earlier run widens it"
 
 
@@ -102,7 +103,7 @@ def _errored(rep: Report, errors: list[str], data: dict) -> None:
         rep.errored("Duration", error)
     rep.evaluated = False
     rep.data = data
-    rep.md = ["## Duration", "", "**ERROR**: the inputs could not be read, no verdict:", ""]
+    rep.md = [HEADING, "", "**ERROR**: the inputs could not be read, no verdict:", ""]
     rep.md.extend(f"- {code_span(error)}" for error in errors)
     rep.verdict = f"duration: ERROR ({errors[0]})"
 
@@ -163,7 +164,7 @@ def _task_json(
     task = cfg.duration_task
     who = md_path(task) if task is not None else "The test"
     label = task if task is not None else "the test task"
-    rep.md = ["## Duration", ""]
+    rep.md = [HEADING, ""]
     rep.evaluated = False
     if record is None:
         verdict = "NOT MEASURED (no task timing)"
@@ -204,7 +205,7 @@ def _junit_span(cfg: Config, rep: Report, suites: list[junit.Suite], data: dict)
     over from an earlier run widens."""
     task = cfg.duration_task
     label = task if task is not None else "the test task"
-    rep.md = ["## Duration", ""]
+    rep.md = [HEADING, ""]
     span = _span(suites)
     if span is None:
         rep.evaluated = False

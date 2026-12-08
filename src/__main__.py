@@ -20,11 +20,15 @@ MINIMUM = (3, 11)
 NEGATIVE_NUMBER = re.compile(r"-\.?\d" if sys.version_info >= (3, 14) else r"-\d+$|-\d*\.\d+$")
 # The commands and every option string of the command line, at every level (tests keep them equal
 # to those of muster.cli).
-COMMANDS = ("version", "policy", "coverage", "duration", "loc", "tests", "mutation", "coverage-diff", "mutation-diff")
+COMMANDS = (
+    "version", "policy", "coverage", "duration", "loc", "tests", "mutation", "coverage-diff", "mutation-diff",
+    "check",
+)
 OPTIONS = (
     "-h", "--help", "--repo", "--config", "--format", "--json-out", "--strict", "--strict-only",
     "--fail-on-error", "--summary-file", "--github", "--snapshot", "--zones-out", "--base", "--diff-file",
     "--no-freshness", "--today", "--before", "--after", "--junit-before", "--junit-after", "--baseline",
+    "--skip", "--only",
 )
 # The options before the command word; each takes a value.
 GLOBAL_OPTIONS = ("--repo", "--config")

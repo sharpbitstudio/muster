@@ -27,6 +27,7 @@ from muster.report import FatalError, Report, ReportError, json_text, md_path, w
 from muster.zones import Classification, Names, Targets, classify, target_files, target_violations, zone_sort_key
 
 HELP = "classify the source files by the policy files and check the policy"
+HEADING = "## Policy"
 SNAPSHOT_SCHEMA = 1
 # The freshness reason of a command when the snapshot is not there.
 NO_SNAPSHOT = 'no snapshot: run "muster policy --snapshot" before the tests'
@@ -278,6 +279,17 @@ def check_policy(args: argparse.Namespace, cfg: Config, today: date) -> CheckedP
     return CheckedPolicy(sets, classification, raw, targets, violations, checked_targets)
 
 
+def checked(args: argparse.Namespace, cfg: Config) -> tuple[CheckedPolicy, date]:
+    """The checked policy and the UTC day it was checked on: those `check` has kept in
+    args.checked_policy and args.policy_day, so that every section of one run judges the same
+    policy on the same day; else check_policy() on args.today (a hidden option of coverage) or
+    today."""
+    if getattr(args, "checked_policy", None) is not None:
+        return args.checked_policy, args.policy_day
+    today = getattr(args, "today", None) or utc_today()
+    return check_policy(args, cfg, today), today
+
+
 def policy_hash(cfg: Config, checked: CheckedPolicy) -> str:
     """The policy_sha256 of a checked policy: its critical, standard and exemption files (empty
     bytes without zones.exemptions) and the [source] and [zones] tables of the profile."""
@@ -335,11 +347,12 @@ def report_invalid(
     return PolicyError(message.replace("{count}", count))
 
 
-def _invalid(rep: Report, violations: list[str]) -> PolicyError:
+def invalid(rep: Report, violations: list[str]) -> PolicyError:
+    """Report an invalid policy as the policy section does; `check` reports it so too."""
     return report_invalid(
         rep,
         violations,
-        heading="## Policy",
+        heading=HEADING,
         verdict="policy: INVALID ({count})",
         message="the policy is invalid: {count}",
     )
@@ -367,7 +380,7 @@ def _passed(rep: Report, classification: Classification, targets: int | None) ->
         f" {standard} standard; {_plural(len(exemptions), 'exemption')}"
     )
     rep.verdict = f"policy: PASS ({summary})"
-    rep.md = ["## Policy", "", f"**PASS**: {summary}.", "", "| Zone | Files |", "|---|---:|"]
+    rep.md = [HEADING, "", f"**PASS**: {summary}.", "", "| Zone | Files |", "|---|---:|"]
     rep.md += [f"| {zone} | {count} |" for zone, count in zones.items()] + [f"| standard | {standard} |"]
     if exemptions:
         rep.md += ["", "| Exempt file | Until |", "|---|---|"]
@@ -467,20 +480,19 @@ def _write_snapshot(target: Path, name: str, sources: list[str], sources_hash: s
 def run(args: argparse.Namespace, cfg: Config, rep: Report) -> None:
     """Classify the source files and check the policy files, and with --base compare a valid policy
     with the one at the merge base; the command line removes the snapshot when the run fails."""
-    today = utc_today()
     rep.data["changes"] = None  # also on an invalid policy, which is never compared
-    checked = check_policy(args, cfg, today)
-    if checked.violations:
-        raise _invalid(rep, checked.violations)
-    _passed(rep, checked.classification, checked.targets)
+    current, today = checked(args, cfg)
+    if current.violations:
+        raise invalid(rep, current.violations)
+    _passed(rep, current.classification, current.targets)
     if getattr(args, "base", None) is not None:
-        changes.report(args, cfg, checked, rep, today)
+        changes.report(args, cfg, current, rep, today)
     snapshot = snapshot_path(args, cfg)
     if args.zones_out is None and snapshot is None:
         return
-    sources_hash = sources_sha256(checked.sets.sources)  # every name is UTF-8 before an output is written
+    sources_hash = sources_sha256(current.sets.sources)  # every name is UTF-8 before an output is written
     if args.zones_out is not None:
-        _write_zones(Path(args.zones_out), zones_text(checked.classification))
+        _write_zones(Path(args.zones_out), zones_text(current.classification))
     if snapshot is not None:
         name = snapshot_name(args, cfg)
-        _write_snapshot(snapshot, name, checked.sets.sources, sources_hash, policy_hash(cfg, checked))
+        _write_snapshot(snapshot, name, current.sets.sources, sources_hash, policy_hash(cfg, current))

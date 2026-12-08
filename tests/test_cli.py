@@ -154,7 +154,11 @@ class EntryPointTest(unittest.TestCase):
         self.assertEqual((set(cli.GLOBAL_OPTIONS), set(entry["GLOBAL_OPTIONS"])), (global_values, global_values))
 
     def test_entry_point_knows_the_commands(self):
-        self.assertEqual(set(self.entry_point()["COMMANDS"]), {"version", *cli.ANALYSES})
+        commands = {"version", *cli.ANALYSES, "check"}
+        self.assertEqual(set(self.entry_point()["COMMANDS"]), commands)
+        sub = next(action for action in cli.build_parser()._actions if isinstance(action, argparse._SubParsersAction))
+        self.assertEqual(set(sub.choices), commands)
+        self.assertEqual({word for word in commands if cli._scan_command([word])}, commands)
 
     def test_entry_point_is_python_3_8_syntax(self):
         source = (REPO_ROOT / "src" / "__main__.py").read_text(encoding="ascii")
@@ -1267,11 +1271,13 @@ class BaseProfileInputTest(SpellingCase):
         self.config.write_bytes(self.PROFILE.encode("ascii"))  # policy/zones.txt and lib/ stay on disk
         (self.repo / "policy/critical.txt").write_bytes(self.CRITICAL)
 
-    def assert_refused(self, option: str, target: Path, message: str, *extra: str, given: str = "") -> None:
+    def assert_refused(
+        self, option: str, target: Path, message: str, *extra: str, given: str = "", command: str = "policy"
+    ) -> None:
         """`option` names `target` (as `given`, else its absolute path) and is refused with `message`."""
         given = given or str(target)
         before = target.read_bytes() if target.exists() else None
-        argv = ["--repo", str(self.repo), "policy", "--base", "main", *extra, option, given]
+        argv = ["--repo", str(self.repo), command, "--base", "main", *extra, option, given]
         code, _, err = self.run_main(*argv)
         self.assertEqual(code, 2, err)
         self.assertIn(f"error: {option} {given} {message}\n", err)
@@ -1359,6 +1365,18 @@ class BaseProfileInputTest(SpellingCase):
             with self.subTest(option=option):
                 self.assert_refused(option, target, message)
 
+    def test_check_with_base(self):
+        for option in ("--json-out", "--summary-file"):
+            for target, message in self.targets("source", "lib/src"):
+                with self.subTest(option=option, target=target.name):
+                    self.assert_refused(option, target, message, command="check")
+
+    def test_check_after_a_failed_parse(self):
+        for extra in (("--no-such-option",), ("--skip", "bogus")):
+            for target, message in self.targets("test", "lib/test"):
+                with self.subTest(extra=extra, target=target.name):
+                    self.assert_refused("--json-out", target, message, *extra, command="check")
+
     def test_without_base_the_files_of_the_merge_base_are_no_inputs(self):
         target = self.repo / "policy" / "zones.txt"
         code, _, err = self.run_main("--repo", str(self.repo), "policy", "--zones-out", str(target))
@@ -1441,6 +1459,48 @@ class BaselineSpellingTest(SpellingCase):
             self.assertEqual((self.work / name).read_bytes(), self.BASELINE)
         else:  # argparse takes it as an option, so --baseline has no value: the envelope goes to that name
             self.assertEqual(self.read_json(self.work / name)["exit_code"], 2)
+
+
+class CheckOutputTest(SpellingCase):
+    """The check command: its outputs are the envelope and the summary, by default
+    <[output].dir>/check.md; neither may be the other or the --baseline file, however they are
+    spelled, and each clash is refused with exit 2 before anything is removed or written."""
+
+    PROFILE = b'schema = 1\n\n[output]\ndir = "build/muster"\n'
+    BASELINE = b'{"schema_version": 1}\n'
+    DEFAULT = "build/muster/check.md"
+
+    def setUp(self):
+        super().setUp()
+        self.config.write_bytes(self.PROFILE)
+        self.base = self.work / "data" / "base.json"
+        self.base.parent.mkdir()
+        self.base.write_bytes(self.BASELINE)
+        self.default = self.repo / self.DEFAULT
+        self.default.parent.mkdir(parents=True)
+
+    def assert_refused(self, argv: list[str], message: str) -> None:
+        code, out, err = self.run_main("--repo", str(self.repo), *argv)
+        self.assertEqual(code, 2, err)
+        self.assertIn(f"error: {message}\n", err)
+        self.assertEqual(out.splitlines()[-1], "muster: FAILED")
+        self.assertEqual(self.base.read_bytes(), self.BASELINE)
+        self.assertFalse(self.default.exists())
+        self.assertEqual(os.listdir(self.work), ["data"])
+
+    def test_json_out_against_the_default_summary(self):
+        for row in self.ROWS:
+            with self.subTest(row=row):
+                json_out = self.spelling(row, self.default)
+                message = f"the summary {self.DEFAULT} is the same file as --json-out {json_out}"
+                self.assert_refused(["check", "--json-out", json_out], message)
+
+    def test_json_out_against_the_baseline(self):
+        for given in (["--baseline", str(self.base)], [f"--baseline={self.base}"]):
+            with self.subTest(given=given):
+                argv = ["check", *given, "--json-out", str(self.base)]
+                self.assert_refused(argv, f"--json-out {self.base} is --baseline {self.base}")
+                self.assert_refused([*argv, "--bogus"], f"--json-out {self.base} is --baseline {self.base}")
 
 
 if __name__ == "__main__":

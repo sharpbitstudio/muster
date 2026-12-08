@@ -216,6 +216,30 @@ class WriteMarkdownTest(unittest.TestCase):
             write_markdown(path, text, append=False)
         self.assertEqual(path.read_bytes(), text.encode("utf-8"))
 
+    def test_reserve_is_kept_free_under_the_cap(self):
+        path = self.root / "summary.md"
+        existing = b"y" * 50 + b"\n"
+        text = "first\nsecond\n" + LONG_LINE
+        for reserve in (0, 30):
+            with self.subTest(reserve=reserve):
+                path.write_bytes(existing)
+                cap = len(existing) + reserve + NOTICE_BYTES + len("first\nsec")
+                with mock.patch.object(report, "SUMMARY_CAP_BYTES", cap):
+                    self.assertTrue(write_markdown(path, text, reserve=reserve))
+                self.assertEqual(path.read_bytes(), existing + ("first\n" + NOTICE).encode("utf-8"))
+                self.assertLessEqual(len(path.read_bytes()), cap - reserve)
+        with mock.patch.object(report, "SUMMARY_CAP_BYTES", len(existing) + 30 + len(text)):
+            self.assertFalse(write_markdown(path, text, append=False, reserve=30))
+        self.assertEqual(path.read_bytes(), text.encode("utf-8"))
+
+    def test_uncapped_text_is_written_whole(self):
+        path = self.root / "summary.md"
+        path.write_bytes(b"y" * 500)
+        with mock.patch.object(report, "SUMMARY_CAP_BYTES", 100):
+            self.assertFalse(write_markdown(path, "muster: PASSED\n", reserve=50, capped=False))
+        self.assertEqual(path.read_bytes(), b"y" * 500 + b"muster: PASSED\n")
+        self.assertGreater(report.FINAL_LINE_RESERVE, NOTICE_BYTES + len("\nmuster: PASSED\n"))
+
 
 class ReportAnnotateTest(unittest.TestCase):
     def test_format_and_escapes(self):
@@ -381,6 +405,10 @@ class SectionTest(unittest.TestCase):
     def test_exit_code_reaches_the_verdict(self):
         self.assertEqual(Report("coverage").section(3)["verdict"], "error")
 
+    def test_own_code_wins_over_the_code_of_the_run(self):
+        self.assertEqual(Report("loc", code=0).section(2)["verdict"], "pass")
+        self.assertEqual(Report("loc", code=3).section(0)["verdict"], "error")
+
 
 def section(name: str, verdict: str) -> Report:
     """A Report whose state gives the wanted verdict."""
@@ -437,6 +465,15 @@ class EnvelopeTest(unittest.TestCase):
         for code in (2, 3):
             with self.subTest(code=code):
                 self.assertEqual(envelope("version", exit_code=code)["verdict"], "error")
+
+    def test_own_code_of_each_section(self):
+        ran, failed = section("loc", "warn"), Report("tests", code=2)
+        ran.code = 0
+        env = envelope("check", exit_code=2, sections=[ran, failed], error=("config", "tests: missing key"))
+        self.assertEqual([item["verdict"] for item in env["sections"]], ["warn", "error"])
+        self.assertEqual(env["verdict"], "error")
+        single = envelope("loc", exit_code=2, sections=[section("loc", "warn")])  # no own code: the run's
+        self.assertEqual(single["sections"][0]["verdict"], "error")
 
     def test_error_set_is_error(self):
         env = envelope("coverage", exit_code=0, sections=[section("coverage", "pass")], error=("usage", "x"))
