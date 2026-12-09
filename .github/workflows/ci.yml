@@ -526,7 +526,6 @@ jobs:
       - name: Own lines of code
         run: python -I src loc --fail-on-error
 
-      # muster runs its own check (muster.toml [check]) over the change against main.
       - name: Own check
         run: python -I src check --base origin/main --github
 

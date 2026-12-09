@@ -144,16 +144,17 @@ class Outcome:
     error: tuple[str, str] | None = None
 
 
-def _isolated(rep: Report, code: int, kind: str, message: str) -> Outcome:
+def _isolated(args: argparse.Namespace, name: str, code: int, kind: str, message: str) -> Outcome:
     """The section anew, with only the error: its data, flags, annotations and Markdown so far are
     dropped."""
-    heading = HEADINGS[rep.name]
-    failed = Report(rep.name, strict=rep.strict, fail_on_error=rep.fail_on_error, code=code)
+    heading = HEADINGS[name]
+    failed = _report(args, name)
+    failed.code = code
     failed.errors = [message]
-    failed.verdict = f"{rep.name}: ERROR ({message})"
+    failed.verdict = f"{name}: ERROR ({message})"
     failed.md = [heading, "", "**ERROR**: the section could not run:", "", f"- {code_span(message)}"]
     failed.annotate("error", heading.removeprefix("## "), message)
-    return Outcome(failed, (kind, f"{rep.name}: {message}"))
+    return Outcome(failed, (kind, f"{name}: {message}"))
 
 
 def _run_one(args: argparse.Namespace, cfg: Config, name: str, run: Run) -> Outcome:
@@ -165,10 +166,10 @@ def _run_one(args: argparse.Namespace, cfg: Config, name: str, run: Run) -> Outc
         json_text(envelope("check", exit_code=0, sections=[rep]))
         "\n".join([*rep.md, *rep.annotations, one_line(rep.verdict)])
     except FatalError as exc:
-        return _isolated(rep, 2, exc.kind, str(exc))
+        return _isolated(args, name, 2, exc.kind, str(exc))
     except Exception as exc:  # noqa: BLE001 - a bug of one section is isolated, with its traceback
         traceback.print_exc()
-        return _isolated(rep, 3, "internal", f"internal error: {type(exc).__name__}: {exc}")
+        return _isolated(args, name, 3, "internal", f"internal error: {type(exc).__name__}: {exc}")
     rep.code = 0
     return Outcome(rep)
 

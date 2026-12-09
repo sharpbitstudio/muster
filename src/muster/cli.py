@@ -49,6 +49,7 @@ import traceback
 from collections.abc import Callable
 from dataclasses import dataclass, field
 from pathlib import Path
+from typing import TextIO
 
 from muster import __version__, changes, check, coverage, diffs, duration, loc, mutation, policy, tests
 from muster.config import (
@@ -826,8 +827,9 @@ def _print(inv: Invocation, *lines: str) -> None:
     if inv.stdout_error is not None:
         return
     try:
+        out = _stdout()
         for line in lines:
-            print(line)
+            print(line, file=out)
     except (OSError, ValueError) as exc:
         _stdout_failed(inv, exc)
 
@@ -835,12 +837,18 @@ def _print(inv: Invocation, *lines: str) -> None:
 def _flush_stdout(inv: Invocation) -> None:
     """Flush stdout, unless a write there failed earlier in this run; a failure is kept
     (_stdout_failed()), never raised."""
-    if inv.stdout_error is not None or sys.stdout is None:
+    if inv.stdout_error is not None:
         return
     try:
-        sys.stdout.flush()
+        _stdout().flush()
     except (OSError, ValueError) as exc:
         _stdout_failed(inv, exc)
+
+
+def _stdout() -> TextIO:
+    if sys.stdout is None:
+        raise ValueError("stdout is closed")
+    return sys.stdout
 
 
 def _stdout_failed(inv: Invocation, exc: Exception) -> None:
@@ -949,8 +957,9 @@ def _finish(inv: Invocation, code: int, error: tuple[str, str] | None, usage: st
         _report_failure(inv, error[1], usage)
     if inv.fmt == "json":
         try:
-            sys.stdout.write(text)
-            sys.stdout.flush()
+            out = _stdout()
+            out.write(text)
+            out.flush()
         except (OSError, ValueError) as exc:  # a closed pipe or stream
             _stdout_failed(inv, exc)
             fail_on_stdout()

@@ -17,6 +17,7 @@ import io
 import json
 import os
 import subprocess
+import sys
 import tempfile
 import unittest
 from dataclasses import dataclass
@@ -33,6 +34,7 @@ IDENTITY = (
     "-c", "user.email=test@users.noreply.github.com",
     "-c", "commit.gpgsign=false",
 )  # fmt: skip
+SRC = Path(__file__).resolve().parents[1] / "src"
 APP = "src/main/java/org/example/app"
 TESTS = "src/test/java/org/example/app"
 ENGINE = f"{APP}/billing/Engine.java"  # zone 1, the mutation target
@@ -193,6 +195,23 @@ class FullDevice(io.StringIO):
 
     def flush(self):
         raise OSError(errno.ENOSPC, "No space left on device")
+
+
+class FinalLineRefused(io.StringIO):
+    """A stdout that takes every write but that of the final line."""
+
+    def write(self, text):
+        if text.startswith("muster: "):
+            raise BrokenPipeError(errno.EPIPE, "Broken pipe")
+        return super().write(text)
+
+
+class LastFlushRefused(io.StringIO):
+    """A stdout that fails to flush only once the final line is in it."""
+
+    def flush(self):
+        if self.getvalue().endswith("muster: PASSED\n"):
+            raise OSError(errno.ENOSPC, "No space left on device")
 
 
 class CheckCase(unittest.TestCase):
@@ -467,7 +486,7 @@ class IsolationTest(CheckCase):
 
     def test_bug_of_one_section(self):
         clean = self.check().verdicts
-        with mock.patch.dict(cli.ANALYSES, {"loc": stand_in("bug")}):  # its Markdown so far is "## loc"
+        with mock.patch.dict(cli.ANALYSES, {"loc": stand_in("bug")}):
             run = self.check()
         message = "internal error: RuntimeError: loc broke"
         self.assertEqual((run.code, run.env["error"]), (3, {"kind": "internal", "message": f"loc: {message}"}))
@@ -517,6 +536,22 @@ class IsolationTest(CheckCase):
     def test_no_verdict_line(self):
         self.assert_isolated_bug(lambda rep: setattr(rep, "verdict", None))
 
+    def test_report_field_that_the_envelope_cannot_carry(self):
+        rows = (("strict", ()), ("strict", ("--strict-only", "duration")), ("name", ("--strict",)))
+        for key, options in rows:
+            table = {"duration": passing_but(lambda rep: setattr(rep, key, object()))}
+            with self.subTest(key=key, options=options), mock.patch.dict(cli.ANALYSES, table):
+                run = self.check(*options)
+                self.assertEqual(run.code, 3, run.out + run.err)
+                self.assertEqual(run.names, list(SECTIONS))
+                self.assertEqual(run.verdicts, {name: "pass" for name in SECTIONS} | {"duration": "error"})
+                self.assertEqual(run.section("duration")["strict"], bool(options))
+                self.assertTrue(run.env["error"]["message"].startswith("duration: internal error: "), run.env)
+                self.assertTrue(run.summary.endswith("\n\nmuster: FAILED\n"), run.summary)
+
+    def test_every_section_has_a_heading(self):
+        self.assertEqual(set(check.HEADINGS), set(SECTIONS))
+
     def test_mixed_outcomes(self):
         bug = {"kind": "internal", "message": "tests: internal error: RuntimeError: tests broke"}  # first of two
         fatal = {"kind": "usage", "message": "coverage: coverage cannot run"}  # first of two
@@ -526,6 +561,7 @@ class IsolationTest(CheckCase):
             ({"coverage": "fatal", "loc": "violation", "mutation": "fatal"}, ("--strict",), 2, fatal,
              "error fail error"),  # fmt: skip
             ({"loc": "violation", "tests": "input"}, ("--strict-only", "loc"), 1, None, "fail error"),
+            ({"loc": "violation"}, ("--strict-only", "tests"), 0, None, "warn"),
             ({"tests": "input"}, ("--fail-on-error",), 1, None, "error"),
             ({"loc": "violation", "tests": "input"}, (), 0, None, "warn error"),
             ({"loc": "violation"}, ("--strict",), 1, None, "fail"),
@@ -541,6 +577,9 @@ class IsolationTest(CheckCase):
                 self.assertEqual(run.verdicts, expected)
                 worst = max(expected.values(), key=report.VERDICT_RANK.__getitem__)
                 self.assertEqual(run.env["verdict"], "error" if code in (2, 3) else worst)
+                strict = SECTIONS if "--strict" in options else options[1:] if "--strict-only" in options else ()
+                strictness = [item["strict"] for item in run.env["sections"]]
+                self.assertEqual(strictness, [name in strict for name in SECTIONS])
 
     def test_first_error_of_the_winning_class(self):
         rows = (
@@ -769,6 +808,61 @@ class StdoutFailureTest(CheckCase):
         run = self.command("loc", stdout=ClosedPipe())
         self.assertEqual((run.code, run.env["error"]["kind"]), (2, "config"), run.err)
         self.assertEqual(run.summary, "muster loc: error: muster.toml: unknown key bogus\n\n")
+
+    def test_no_stdout_at_all(self):
+        for options in ((), ("--format", "json")):
+            with self.subTest(options=options):
+                with mock.patch.object(cli, "_reconfigure_utf8", lambda: setattr(sys, "stdout", None)):
+                    run = self.check(*options)
+                self.assert_failed(run, "stdout is closed")
+                self.assertEqual(run.out, "")
+
+    def test_failure_only_at_the_final_line(self):
+        for stdout in (FinalLineRefused(), LastFlushRefused()):
+            with self.subTest(stdout=type(stdout).__name__):
+                run = self.check(stdout=stdout)
+                self.assertEqual((run.code, run.env["exit_code"], run.env["error"]), (0, 0, None), run.err)
+                self.assertTrue(run.summary.endswith("\n\nmuster: PASSED\n"), run.summary)
+                verdicts = [line for line in run.out.splitlines() if not line.startswith("::")]
+                self.assertEqual(len(verdicts), len(SECTIONS) + isinstance(stdout, LastFlushRefused), run.out)
+
+    def test_broken_stdout_after_an_error_of_a_section(self):
+        ending = "muster check: error: {}\n\nmuster check: error: cannot write stdout: Broken pipe\n\nmuster: FAILED\n"
+        for summary in (True, False):
+            self.default.unlink(missing_ok=True)
+            with self.subTest(summary=summary), mock.patch.dict(cli.ANALYSES, {"loc": stand_in("fatal")}):
+                run = self.check(summary=summary, stdout=ClosedPipe())
+                text = run.summary if summary else self.default.read_bytes().decode("utf-8")
+                self.assertEqual((run.code, run.env["exit_code"], run.env["error"]["kind"]), (3, 3, "internal"))
+                self.assertTrue(run.env["error"]["message"].startswith("cannot write stdout"), run.env["error"])
+                self.assertEqual(run.verdicts, {name: "pass" for name in SECTIONS} | {"loc": "error"})
+                self.assertEqual(run.section("loc")["errors"], ["loc cannot run"])
+                self.assertTrue(text.endswith(ending.format("loc: loc cannot run")), text)
+
+    def test_pipe_without_a_reader(self):
+        files = ("--json-out", str(self.json_out), "--summary-file", str(self.summary))
+        for options in ((), ("--format", "json")):
+            with self.subTest(options=options):
+                self.json_out.unlink(missing_ok=True)
+                self.summary.unlink(missing_ok=True)
+                reader, writer = os.pipe()
+                os.close(reader)
+                try:
+                    proc = subprocess.run(
+                        [sys.executable, "-I", str(SRC), "--repo", str(self.repo), "check", *files, *options],
+                        cwd=self.work,
+                        stdin=subprocess.DEVNULL,
+                        stdout=writer,
+                        stderr=subprocess.PIPE,
+                    )
+                finally:
+                    os.close(writer)
+                self.assertEqual(proc.returncode, 3, proc.stderr)
+                env = json.loads(self.json_out.read_bytes().decode("ascii"))
+                self.assertEqual((env["exit_code"], env["error"]["kind"]), (3, "internal"))
+                self.assertTrue(env["error"]["message"].startswith("cannot write stdout"), env["error"])
+                summary = self.summary.read_bytes().decode("utf-8")
+                self.assertTrue(summary.endswith("\n\nmuster: FAILED\n"), summary)
 
 
 class BaselineRoundTripTest(CheckCase):

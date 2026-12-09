@@ -9,6 +9,7 @@ import argparse
 import ast
 import contextlib
 import io
+import itertools
 import json
 import math
 import os
@@ -1528,11 +1529,15 @@ class CheckInputTest(CliCase):
     PROFILE = (
         'schema = 1\n\n[source]\nroots = ["src/main/java"]\ninclude = ["**/*.java"]\n\n'
         '[policy]\nsnapshot = "build/muster/snapshot.json"\n\n[coverage]\nreport = "build/jacoco/report.xml"\n\n'
-        '[tests]\nresults = "build/test-results/TEST-*.xml"\n'
+        '[tests]\nresults = "build/test-results/TEST-*.xml"\n\n'
+        '[duration]\nsource = "task-json"\ntask_json = "build/reports/tasks.json"\n\n'
+        '[mutation]\nreport = "build/mutation/mutations.xml"\n'
     )
     FILES = (
         ("build/jacoco/report.xml", "is the file of coverage.report"),
         ("build/muster/snapshot.json", "is the file of policy.snapshot"),
+        ("build/reports/tasks.json", "is the file of duration.task_json"),
+        ("build/mutation/mutations.xml", "is the file of mutation.report"),
         ("build/test-results/TEST-one.xml", "is the JUnit file build/test-results/TEST-one.xml"),
         ("src/main/java/org/example/Engine.java", "is under the source folder src/main/java"),
         ("muster.toml", "is the config file"),
@@ -1543,15 +1548,15 @@ class CheckInputTest(CliCase):
         for path, _ in self.FILES[:-1]:
             (self.repo / path).parent.mkdir(parents=True, exist_ok=True)
             (self.repo / path).write_bytes(f"content of {path}\n".encode("ascii"))
-        for option in ("--json-out", "--summary-file"):
-            for path, message in self.FILES:
-                with self.subTest(option=option, path=path):
-                    target = self.repo / path
-                    before = target.read_bytes()
-                    code, _, err = self.run_main("--repo", str(self.repo), "check", option, str(target))
-                    self.assertEqual(code, 2, err)
-                    self.assertIn(f"error: {option} {target} {message}\n", err)
-                    self.assertEqual(target.read_bytes(), before)
+        runs = ((), ("--skip", "duration,mutation"))
+        for skip, option, (path, message) in itertools.product(runs, ("--json-out", "--summary-file"), self.FILES):
+            with self.subTest(skip=skip, option=option, path=path):
+                target = self.repo / path
+                before = target.read_bytes()
+                code, _, err = self.run_main("--repo", str(self.repo), "check", option, str(target), *skip)
+                self.assertEqual(code, 2, err)
+                self.assertIn(f"error: {option} {target} {message}\n", err)
+                self.assertEqual(target.read_bytes(), before)
 
 
 if __name__ == "__main__":
