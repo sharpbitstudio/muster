@@ -215,6 +215,22 @@ class LastFlushRefused(io.StringIO):
             raise OSError(errno.ENOSPC, "No space left on device")
 
 
+class ClosedStream(io.TextIOWrapper):
+    """A real text stream that is closed already."""
+
+    def __init__(self):
+        super().__init__(io.BytesIO())
+        self.close()
+
+    def getvalue(self):
+        return ""
+
+
+class Unprintable(Exception):
+    def __str__(self):
+        raise ValueError("no text")
+
+
 def replaced(name: str, stream: io.StringIO | None):
     """Runs of cli.main inside this context have `stream` as sys.stdout or sys.stderr."""
     return mock.patch.object(cli, "_reconfigure_utf8", lambda: setattr(sys, name, stream))
@@ -286,24 +302,24 @@ class CheckCase(unittest.TestCase):
         self.write(f"{RESULTS}/TEST-{SUITES[1]}.xml", junit_xml(SUITES[1], created + 2000))
         self.write(PIT, MUTATION_REPORT)
 
-    def main(self, *argv: str, stdout: io.StringIO | None = None) -> tuple[int, str, str]:
-        out, err = stdout or io.StringIO(), io.StringIO()
+    def main(self, *argv: str, stdout=None, stderr=None) -> tuple[int, str, str]:
+        out, err = stdout or io.StringIO(), stderr or io.StringIO()
         with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
             code = cli.main(["--repo", str(self.repo), *argv])
         return code, out.getvalue(), err.getvalue()
 
-    def command(self, *argv: str, summary: bool = True, stdout: io.StringIO | None = None) -> Run:
+    def command(self, *argv: str, summary: bool = True, **streams) -> Run:
         """Run argv with --json-out and, with `summary`, --summary-file, both removed first."""
         self.json_out.unlink(missing_ok=True)
         self.summary.unlink(missing_ok=True)
         files = ["--json-out", str(self.json_out)] + (["--summary-file", str(self.summary)] if summary else [])
-        code, out, err = self.main(*argv[:1], *files, *argv[1:], stdout=stdout)
+        code, out, err = self.main(*argv[:1], *files, *argv[1:], **streams)
         env = json.loads(self.json_out.read_bytes().decode("ascii")) if self.json_out.exists() else None
         text = self.summary.read_bytes().decode("utf-8") if self.summary.exists() else ""
         return Run(code, out, err, env, text)
 
-    def check(self, *options: str, summary: bool = True, stdout: io.StringIO | None = None) -> Run:
-        return self.command("check", *options, summary=summary, stdout=stdout)
+    def check(self, *options: str, summary: bool = True, **streams) -> Run:
+        return self.command("check", *options, summary=summary, **streams)
 
     def assert_usage(self, run: Run, kind: str, message: str | None = None) -> None:
         """Exit 2 before any section, with an error of `kind` (and `message`)."""
@@ -517,16 +533,29 @@ class IsolationTest(CheckCase):
                 self.assertTrue(run.summary.endswith(FAILED_LINE.format(f"{name}: {message}")), run.summary)
 
     def test_bug_of_one_section(self):
-        clean = self.check().verdicts
-        with mock.patch.dict(cli.ANALYSES, {"loc": stand_in("bug")}):
-            run = self.check()
-        message = "internal error: RuntimeError: loc broke"
-        self.assertEqual((run.code, run.env["error"]), (3, {"kind": "internal", "message": f"loc: {message}"}))
-        self.assertIn("RuntimeError: loc broke", run.err)
-        self.assertEqual(run.verdicts, clean | {"loc": "error"})
-        self.assertNotIn("## loc\n", run.summary)
-        self.assertIn(f"## Lines of code\n\n**ERROR**: the section could not run:\n\n- `{message}`\n", run.summary)
-        self.assertEqual(run.section("loc")["errors"], [message])
+        clean = self.check()
+        rows = (
+            (RuntimeError("loc broke"), "RuntimeError: loc broke"),
+            (SystemExit(0), "SystemExit: 0"),
+            (SystemExit(2), "SystemExit: 2"),
+            (Unprintable(), "Unprintable: (no message: str() failed)"),
+        )
+        for error, text in rows:
+            table = {"loc": passing_but(mock.Mock(side_effect=error))}
+            with self.subTest(error=text), mock.patch.dict(cli.ANALYSES, table):
+                run = self.check()
+                message = f"internal error: {text}"
+                self.assertEqual((run.code, run.last_line), (3, "muster: FAILED"), run.err)
+                self.assertEqual(run.env["error"], {"kind": "internal", "message": f"loc: {message}"})
+                self.assertIn(f"\n{type(error).__name__}: ", run.err.replace(f"{__name__}.", ""))
+                self.assertEqual(run.verdicts, clean.verdicts | {"loc": "error"})
+                others = [[item for item in env["sections"] if item["name"] != "loc"] for env in (run.env, clean.env)]
+                self.assertEqual(*others)
+                self.assertNotIn("## loc\n", run.summary)
+                block = f"## Lines of code\n\n**ERROR**: the section could not run:\n\n- `{message}`\n"
+                self.assertIn(block, run.summary)
+                self.assertTrue(run.summary.endswith("\n\nmuster: FAILED\n"), run.summary)
+                self.assertEqual(run.section("loc")["errors"], [message])
 
     def test_data_that_json_cannot_carry(self):
         def run(args, cfg, rep):
@@ -624,6 +653,42 @@ class IsolationTest(CheckCase):
         self.assertEqual(check.result(outcomes[:1]), (2, ("config", "loc: first")))
 
 
+class BugAroundTheOutputChecksTest(CheckCase):
+    """A bug before every clash check of the outputs has passed writes neither file, which may be a
+    protected one; a later bug writes both."""
+
+    def test_before_they_have_passed(self):
+        json_out, junit = (self.repo / RESULTS / f"TEST-{suite}.xml" for suite in SUITES)
+        # A summary under a source folder is refused before the search for the protected files.
+        rows = (
+            ("muster.policy.source_sets", RuntimeError("broke"), 3, junit),
+            ("muster.policy.source_sets", SystemExit(5), 2, junit),
+            ("muster.cli.load", RuntimeError("broke"), 3, self.repo / ENGINE),
+        )
+        for command, (name, error, expected, summary) in itertools.product(("check", "loc"), rows):
+            before = (json_out.read_bytes(), summary.read_bytes())
+            with self.subTest(command=command, name=name, error=error), mock.patch(name, side_effect=error):
+                code, out, err = self.main(command, "--json-out", str(json_out), "--summary-file", str(summary))
+                self.assertEqual((json_out.read_bytes(), summary.read_bytes()), before)
+                self.assertEqual(code, expected, err)
+                self.assertTrue(out.startswith(f"::error title=muster {command}::"), out)
+                self.assertIn(f"muster {command}: error: ", err)
+                self.assertEqual(out.endswith("\nmuster: FAILED\n"), command == "check", out)
+
+    def test_after_they_have_passed(self):
+        unprintable = passing_but(mock.Mock(side_effect=Unprintable()))
+        rows = (
+            ("check", mock.patch.object(check, "selected", side_effect=RuntimeError("broke")), "RuntimeError: broke"),
+            ("loc", mock.patch.dict(cli.ANALYSES, {"loc": stand_in("bug")}), "RuntimeError: loc broke"),
+            ("loc", mock.patch.dict(cli.ANALYSES, {"loc": unprintable}), "Unprintable: (no message: str() failed)"),
+        )
+        for command, patch, message in rows:
+            with self.subTest(command=command, message=message), patch:
+                run = self.command(command)
+                self.assertEqual((run.code, run.env["error"]), (3, {"kind": "internal", "message": message}), run.err)
+                self.assertTrue(run.summary.startswith(f"muster {command}: error: {message}\n\n"), run.summary)
+
+
 class SameAsCommandTest(CheckCase):
     """With a valid profile, a section of check is the section of its own command, with the same
     options and inputs: its dict in the envelope, its flags and its Markdown."""
@@ -659,6 +724,22 @@ class SameAsCommandTest(CheckCase):
 
     def test_mutation(self):
         self.assert_same("mutation")
+
+    def test_full_run(self):
+        self.write("policy/standard.txt", "codec/*\nqueue/*\n")
+        self.write(f"{APP}/queue/Worker.java", "class Worker {}\n")
+        self.write(f"{TESTS}/billing/LedgerTest.java", "class LedgerTest {\n    @Disabled\n    void old() {}\n}\n")
+        self.edit("muster.toml", "[output]", "[[language]]\nname = \"java\"\nskip_patterns = ['@Disabled']\n\n[output]")
+        base, baseline = ("--base", "main"), ("--baseline", "9")
+        options = {"policy": base, "coverage": base, "loc": base, "tests": base + baseline}
+        alone = [self.command(name, *options.get(name, ())) for name in SECTIONS]
+        run = self.check(*base, *baseline)
+        self.assertEqual([one.code for one in (*alone, run)], [0] * 7, run.out + run.err)
+        for key in ("sections", "flags"):
+            self.assertEqual(run.env[key], [item for one in alone for item in one.env[key]])
+        self.assertLessEqual({"policy", "tests"}, {flag["section"] for flag in run.env["flags"]})
+        self.assertEqual(run.summary, "".join(one.summary for one in alone) + "muster: PASSED\n")
+        self.assertEqual(run.out, "".join(one.out for one in alone) + "muster: PASSED\n")
 
 
 class FinalLineTest(CheckCase):
@@ -855,6 +936,20 @@ class StdoutFailureTest(CheckCase):
         self.assertEqual((run.code, run.env["error"]["kind"]), (2, "config"), run.err)
         self.assertEqual(run.summary, "muster loc: error: muster.toml: unknown key bogus\n\n")
 
+    def test_two_failure_lines_of_another_command(self):
+        self.edit("muster.toml", 'include = ["**/*.java"]\n', "")
+        default = self.default.with_name("loc.md")
+        default.write_bytes(b"old\n")
+        run = self.command("loc", "--format", "json", summary=False, stdout=ClosedPipe())
+        self.assertEqual((run.code, run.env["error"]["kind"]), (3, "internal"), run.err)
+        messages = ("muster.toml: missing key source.include", "cannot write stdout: Broken pipe")
+        lines = "".join(f"muster loc: error: {message}\n\n" for message in messages)
+        self.assertEqual(default.read_bytes().decode("ascii"), lines)
+
+    def test_closed_stdout(self):
+        run = self.check(stdout=ClosedStream())
+        self.assert_failed(run, run.env["error"]["message"].removeprefix("cannot write stdout: "))
+
     def test_no_stdout_at_all(self):
         for options in ((), ("--format", "json")):
             with self.subTest(options=options):
@@ -894,10 +989,15 @@ class StdoutFailureTest(CheckCase):
 
 
 class DeadPipeTest(CheckCase):
-    """A child process whose stdout, stderr or both write into one pipe without a reader: its exit
-    code also covers the flush at interpreter exit."""
+    """A child process whose stdout, stderr or both write into one pipe without a reader, or that
+    closed its own stderr: its exit code also covers the flush at interpreter exit."""
 
-    def child(self, dead: tuple[str, ...], command: str, *options: str) -> Run:
+    CLOSES_STDERR = (
+        f"import os, sys\nsys.path.insert(0, {str(SRC)!r})\nfrom muster.cli import main\n"
+        "os.close(2)\nraise SystemExit(main())\n"
+    )
+
+    def child(self, dead: tuple[str, ...], command: str, *options: str, start: tuple[str, ...] = (str(SRC),)) -> Run:
         self.json_out.unlink(missing_ok=True)
         self.summary.unlink(missing_ok=True)
         files = ("--json-out", str(self.json_out), "--summary-file", str(self.summary))
@@ -905,7 +1005,7 @@ class DeadPipeTest(CheckCase):
         os.close(reader)
         try:
             proc = subprocess.run(
-                [sys.executable, "-I", str(SRC), "--repo", str(self.repo), command, *files, *options],
+                [sys.executable, "-I", *start, "--repo", str(self.repo), command, *files, *options],
                 cwd=self.work,
                 stdin=subprocess.DEVNULL,
                 **{name: writer if name in dead else subprocess.PIPE for name in ("stdout", "stderr")},
@@ -926,9 +1026,11 @@ class DeadPipeTest(CheckCase):
                 self.assertTrue(run.summary.endswith(FAILED_LINE.format(error["message"])), run.summary)
 
     def test_stderr_only(self):
-        for command, option, final in (("check", "--skip=bogus", "\n\nmuster: FAILED\n"), ("loc", "--bogus", "\n\n")):
-            with self.subTest(command=command):
-                run = self.child(("stderr",), command, option)
+        starts = ((("stderr",), (str(SRC),)), ((), ("-c", self.CLOSES_STDERR)))
+        commands = (("check", "--skip=bogus", "\n\nmuster: FAILED\n"), ("loc", "--bogus", "\n\n"))
+        for (dead, start), (command, option, final) in itertools.product(starts, commands):
+            with self.subTest(dead=dead, command=command):
+                run = self.child(dead, command, option, start=start)
                 self.assertEqual((run.code, run.env["exit_code"], run.env["error"]["kind"]), (2, 2, "usage"))
                 self.assertTrue(run.summary.startswith(f"muster {command}: error: "), run.summary)
                 self.assertTrue(run.summary.endswith(final), run.summary)
@@ -944,6 +1046,13 @@ class StderrFailureTest(CheckCase):
         self.assertEqual((run.code, run.env["exit_code"]), (3, 3))
         self.assertEqual(run.verdicts, clean | {"loc": "error"})
         self.assertTrue(run.summary.endswith("\n\nmuster: FAILED\n"), run.summary)
+
+    def test_closed_stderr(self):
+        for options, code in (((), 0), (("--skip", "bogus"), 2)):
+            with self.subTest(options=options):
+                runs = [self.check(*options), self.check(*options, stderr=ClosedStream())]
+                self.assertEqual([run.code for run in runs], [code, code])
+                self.assertEqual(*((run.out, run.env, run.summary) for run in runs))
 
     def test_no_stderr_keeps_stdout_one_document(self):
         with mock.patch.dict(cli.ANALYSES, {"loc": stand_in("bug")}), replaced("stderr", None):

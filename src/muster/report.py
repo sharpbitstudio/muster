@@ -57,10 +57,11 @@ def to_null_device(stream: TextIO | None) -> None:
     with contextlib.suppress(Exception):
         descriptor = stream.fileno()
         null = os.open(os.devnull, os.O_WRONLY)
-        try:
-            os.dup2(null, descriptor)
-        finally:
-            os.close(null)
+        if null != descriptor:  # equal when the descriptor itself was closed
+            try:
+                os.dup2(null, descriptor)
+            finally:
+                os.close(null)
 
 
 def print_error(text: str) -> None:
@@ -72,6 +73,13 @@ def print_error(text: str) -> None:
         print(text, file=sys.stderr, flush=True)
     except Exception:  # noqa: BLE001 - a diagnostic must never raise
         to_null_device(sys.stderr)
+
+
+def message_of(exc: BaseException) -> str:
+    try:
+        return str(exc)
+    except Exception:  # noqa: BLE001 - a bug in the exception must not hide the failure it reports
+        return "(no message: str() failed)"
 
 
 @dataclass
@@ -164,8 +172,8 @@ def cap_markdown(text: str, budget: int) -> str:
 
 def write_markdown(path: Path, text: str, append: bool = True, reserve: int = 0, *, capped: bool = True) -> bool:
     """Append `text` to the summary, or overwrite it; returns whether the text was truncated. A
-    capped write keeps `reserve` bytes free under SUMMARY_CAP_BYTES, counting what the file
-    already holds when it is appended to; an uncapped one writes the text whole."""
+    capped write keeps `reserve` bytes, less what a truncation notice may take, free under
+    SUMMARY_CAP_BYTES, counting what the file appended to holds; an uncapped one writes it whole."""
     path.parent.mkdir(parents=True, exist_ok=True)
     used = path.stat().st_size if append and path.exists() else 0
     shown = cap_markdown(text, max(0, SUMMARY_CAP_BYTES - reserve - used)) if capped else text
