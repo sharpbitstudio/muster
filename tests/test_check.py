@@ -216,11 +216,11 @@ class LastFlushRefused(io.StringIO):
 
 
 class ClosedStream(io.TextIOWrapper):
-    """A real text stream that is closed already."""
+    """A real text stream that is closed, or detached from its buffer, already."""
 
-    def __init__(self):
+    def __init__(self, end="close"):
         super().__init__(io.BytesIO())
-        self.close()
+        getattr(self, end)()
 
     def getvalue(self):
         return ""
@@ -947,8 +947,9 @@ class StdoutFailureTest(CheckCase):
         self.assertEqual(default.read_bytes().decode("ascii"), lines)
 
     def test_closed_stdout(self):
-        run = self.check(stdout=ClosedStream())
-        self.assert_failed(run, run.env["error"]["message"].removeprefix("cannot write stdout: "))
+        for end in ("close", "detach"):
+            with self.subTest(end=end):
+                self.assert_failed(self.check(stdout=ClosedStream(end)), "stdout is closed")
 
     def test_no_stdout_at_all(self):
         for options in ((), ("--format", "json")):
@@ -1048,9 +1049,9 @@ class StderrFailureTest(CheckCase):
         self.assertTrue(run.summary.endswith("\n\nmuster: FAILED\n"), run.summary)
 
     def test_closed_stderr(self):
-        for options, code in (((), 0), (("--skip", "bogus"), 2)):
-            with self.subTest(options=options):
-                runs = [self.check(*options), self.check(*options, stderr=ClosedStream())]
+        for (options, code), end in itertools.product((((), 0), (("--skip", "bogus"), 2)), ("close", "detach")):
+            with self.subTest(options=options, end=end):
+                runs = [self.check(*options), self.check(*options, stderr=ClosedStream(end))]
                 self.assertEqual([run.code for run in runs], [code, code])
                 self.assertEqual(*((run.out, run.env, run.summary) for run in runs))
 

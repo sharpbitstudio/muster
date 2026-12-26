@@ -1038,10 +1038,20 @@ def _main(argv: list[str]) -> int:
 def main(argv: list[str] | None = None) -> int:
     """Run muster; returns the exit code and never raises an Exception."""
     try:
-        _reconfigure_utf8()
-        return _main(list(sys.argv[1:] if argv is None else argv))
+        with contextlib.redirect_stdout(_open(sys.stdout)), contextlib.redirect_stderr(_open(sys.stderr)):
+            _reconfigure_utf8()
+            return _main(list(sys.argv[1:] if argv is None else argv))
     except Exception:  # noqa: BLE001 - reporting the failure failed too
         return EXIT_INTERNAL
+
+
+def _open(stream: TextIO | None) -> TextIO | None:
+    """The stream, or None for a closed or detached one: argparse of Python 3.14 asks sys.stdout
+    whether it is a terminal while a parser is built, and such a stream raises there."""
+    try:
+        return None if getattr(stream, "closed", False) else stream
+    except ValueError:  # detached
+        return None
 
 
 def _reconfigure_utf8() -> None:
