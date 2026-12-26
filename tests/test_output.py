@@ -472,7 +472,7 @@ class EnvelopeTest(unittest.TestCase):
         env = envelope("check", exit_code=2, sections=[ran, failed], error=("config", "tests: missing key"))
         self.assertEqual([item["verdict"] for item in env["sections"]], ["warn", "error"])
         self.assertEqual(env["verdict"], "error")
-        single = envelope("loc", exit_code=2, sections=[section("loc", "warn")])  # no own code: the run's
+        single = envelope("loc", exit_code=2, sections=[section("loc", "warn")])
         self.assertEqual(single["sections"][0]["verdict"], "error")
 
     def test_error_set_is_error(self):

@@ -5,7 +5,8 @@ section, or an input error under strict or --fail-on-error; 2 a usage or configu
 always; 3 an internal error (a bug), always.
 
 The envelope is written to --json-out, and printed with --format json, on every exit, a usage error
-and a bug included. When argparse fails, or a file name it read is empty (or '-' for --json-out),
+and a bug included; only a bug before the outputs are checked leaves --json-out and the summary as
+they are. When argparse fails, or a file name it read is empty (or '-' for --json-out),
 --json-out, --format and the summary file are read from argv the way argparse would have read them,
 and --repo and --config from the words before the command; otherwise the parsed values count. No
 output file (the envelope, the summary, the command's own outputs) may be the config file, an input
@@ -41,6 +42,7 @@ exit 3 in text mode as in JSON mode; nothing more goes to stdout, and the files 
 from __future__ import annotations
 
 import argparse
+import contextlib
 import os
 import re
 import sys
@@ -72,6 +74,7 @@ from muster.report import (
     escape_data,
     escape_property,
     json_text,
+    message_of,
     one_line,
     print_error,
     to_null_device,
@@ -384,8 +387,8 @@ def _option_inputs(analysis: Analysis, args: argparse.Namespace) -> tuple[Inputs
 
 @dataclass
 class Invocation:
-    """What one run has learned so far; the envelope is built from it on every exit. `json_out` and
-    `summary` are set only once they are known not to clash with an input."""
+    """What one run has learned so far; the envelope is built from it on every exit. Until
+    `outputs_checked`, `json_out` and `summary` may be protected files: only a FatalError writes them."""
 
     argv: list[str]
     command: str | None
@@ -395,6 +398,7 @@ class Invocation:
     summary_name: str = ""  # the summary as messages name it
     summary_written: bool = False
     summary_truncated: bool = False  # a write of a check run was cut: only its final line follows
+    outputs_checked: bool = False
     remove_on_failure: list[tuple[str, Path]] = field(default_factory=list)  # (label, path)
     commit: str | None = None
     base: dict | None = None  # {"ref", "commit"} once --base is parsed; the commit is None without a merge base
@@ -745,6 +749,7 @@ def _check_outputs(
     _refuse_clashes(inv, named, inputs, protected)
     _arm(inv, json_out, summary)
     _refuse_clashes(inv, every, inputs, protected)
+    inv.outputs_checked = True
     if error is not None:  # only now: the outputs that could be named are checked, none is removed
         raise error
     inv.remove_on_failure = [(label, path) for label, path, _, on_failure in outputs if on_failure]
@@ -877,6 +882,7 @@ def _run(inv: Invocation) -> int:
     if json_out:  # version reads no profile, but its envelope may not land where any run may not write
         _refuse_profile_clashes(inv, _named(json_out, None), args.repo, args.config, default=False)
         _arm(inv, json_out, None)
+        inv.outputs_checked = True
         _clear(inv, json_out, None, [])
     return run_version(args, inv)
 
@@ -999,6 +1005,11 @@ def _write_json_out(inv: Invocation, text: str) -> str | None:
     return None
 
 
+def _disarm_unchecked(inv: Invocation) -> None:
+    if not inv.outputs_checked:
+        _arm(inv, None, None)
+
+
 def _main(argv: list[str]) -> int:
     words = _options(argv)
     inv = Invocation(
@@ -1009,16 +1020,18 @@ def _main(argv: list[str]) -> int:
     usage = ""
     try:
         code = _run(inv)
-        error = inv.error  # set only by a check run
+        error = inv.error
     except FatalError as exc:
         code, error, usage = EXIT_USAGE, (exc.kind, str(exc)), getattr(exc, "usage", "")
     except SystemExit as exc:  # argparse --help
         if exc.code in (0, None):
             return EXIT_PASS
+        _disarm_unchecked(inv)
         code, error = EXIT_USAGE, ("usage", f"bad arguments (exit {exc.code})")
     except Exception as exc:  # noqa: BLE001 - a bug still ends with an envelope and exit 3
         print_error(traceback.format_exc().removesuffix("\n"))
-        code, error = EXIT_INTERNAL, ("internal", f"{type(exc).__name__}: {exc}")
+        _disarm_unchecked(inv)
+        code, error = EXIT_INTERNAL, ("internal", f"{type(exc).__name__}: {message_of(exc)}")
     return _finish(inv, code, error, usage)
 
 
@@ -1027,12 +1040,11 @@ def main(argv: list[str] | None = None) -> int:
     try:
         _reconfigure_utf8()
         return _main(list(sys.argv[1:] if argv is None else argv))
-    except Exception:  # noqa: BLE001 - the output itself failed (a closed stdout, say)
+    except Exception:  # noqa: BLE001 - reporting the failure failed too
         return EXIT_INTERNAL
 
 
 def _reconfigure_utf8() -> None:
     for stream in (sys.stdout, sys.stderr):
-        reconfigure = getattr(stream, "reconfigure", None)
-        if reconfigure:
-            reconfigure(encoding="utf-8", errors="replace")
+        with contextlib.suppress(Exception):
+            stream.reconfigure(encoding="utf-8", errors="replace")
