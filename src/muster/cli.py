@@ -41,7 +41,6 @@ exit 3 in text mode as in JSON mode; nothing more goes to stdout, and the files 
 from __future__ import annotations
 
 import argparse
-import contextlib
 import os
 import re
 import sys
@@ -74,6 +73,8 @@ from muster.report import (
     escape_property,
     json_text,
     one_line,
+    print_error,
+    to_null_device,
     write_json,
     write_markdown,
 )
@@ -791,7 +792,7 @@ def run_check(args: argparse.Namespace, inv: Invocation, json_out: str | None, s
     if failure is None:
         return code
     if code in (EXIT_USAGE, EXIT_INTERNAL):  # the error of a section stays the one reported
-        print(f"muster: error: {failure}", file=sys.stderr)
+        print_error(f"muster: error: {failure}")
         return code
     raise failure
 
@@ -803,8 +804,9 @@ def _report_section(inv: Invocation, rep: Report, fatal: bool = False) -> None:
     except UsageError as exc:
         if not fatal:
             raise
-        print(f"muster: error: {exc}", file=sys.stderr)  # the fatal finding stays the error reported
-        inv.summary = None
+        print_error(f"muster: error: {exc}")  # the fatal finding stays the error reported
+        if inv.command == "check":
+            inv.summary = None
     _print_section(inv, rep)
 
 
@@ -852,17 +854,9 @@ def _stdout() -> TextIO:
 
 
 def _stdout_failed(inv: Invocation, exc: Exception) -> None:
-    """Keep why stdout failed in inv.stdout_error. A stdout with a file descriptor is pointed at the
-    null device, so that the flush at interpreter exit cannot fail again and exit 120 instead of the
-    code main() returns."""
+    """Keep why stdout failed in inv.stdout_error."""
     inv.stdout_error = inv.stdout_error or str(getattr(exc, "strerror", None) or exc)
-    with contextlib.suppress(Exception):
-        descriptor = sys.stdout.fileno()
-        null = os.open(os.devnull, os.O_WRONLY)
-        try:
-            os.dup2(null, descriptor)
-        finally:
-            os.close(null)
+    to_null_device(sys.stdout)
 
 
 def _run(inv: Invocation) -> int:
@@ -892,7 +886,7 @@ def _remove_failed_outputs(inv: Invocation) -> None:
         try:
             path.unlink(missing_ok=True)
         except OSError as exc:
-            print(f"muster: error: cannot remove {label}: {exc.strerror or exc}", file=sys.stderr)
+            print_error(f"muster: error: cannot remove {label}: {exc.strerror or exc}")
 
 
 def _write_failure_line(inv: Invocation, line: str) -> None:
@@ -919,8 +913,8 @@ def _report_failure(inv: Invocation, message: str, usage: str) -> None:
     if inv.fmt == "text":
         _print(inv, f"::error title={escape_property(name)}::{escape_data(message)}")
     if usage:
-        sys.stderr.write(usage)
-    print(f"{name}: error: {message}", file=sys.stderr)
+        print_error(usage.removesuffix("\n"))
+    print_error(f"{name}: error: {message}")
     _write_failure_line(inv, f"{name}: error: {one_line(message)}")
 
 
@@ -936,7 +930,7 @@ def _finish(inv: Invocation, code: int, error: tuple[str, str] | None, usage: st
         code, error = EXIT_INTERNAL, ("internal", f"cannot write stdout: {inv.stdout_error}")
         message = _write_json_out(inv, build())
         if message is not None:
-            print(f"muster: error: {message}", file=sys.stderr)
+            print_error(f"muster: error: {message}")
         _remove_failed_outputs(inv)
         _report_failure(inv, error[1], "")  # it writes nothing more to stdout
 
@@ -948,7 +942,7 @@ def _finish(inv: Invocation, code: int, error: tuple[str, str] | None, usage: st
     message = _write_json_out(inv, text)
     if message is not None:
         if code in (EXIT_USAGE, EXIT_INTERNAL):  # the first error stays the one reported
-            print(f"muster: error: {message}", file=sys.stderr)
+            print_error(f"muster: error: {message}")
         else:
             code, error, usage = EXIT_USAGE, ("usage", message), ""
             text = build()
@@ -988,8 +982,7 @@ def _write_final_line(inv: Invocation, code: int) -> None:
             inv.summary_written = True
         except Exception as exc:  # noqa: BLE001 - the final line must never raise
             reason = getattr(exc, "strerror", None) or exc
-            with contextlib.suppress(Exception):
-                print(f"muster: error: cannot write the summary {inv.summary_name}: {reason}", file=sys.stderr)
+            print_error(f"muster: error: cannot write the summary {inv.summary_name}: {reason}")
     if inv.fmt == "text":
         _print(inv, line)
         _flush_stdout(inv)
@@ -1024,7 +1017,7 @@ def _main(argv: list[str]) -> int:
             return EXIT_PASS
         code, error = EXIT_USAGE, ("usage", f"bad arguments (exit {exc.code})")
     except Exception as exc:  # noqa: BLE001 - a bug still ends with an envelope and exit 3
-        traceback.print_exc()
+        print_error(traceback.format_exc().removesuffix("\n"))
         code, error = EXIT_INTERNAL, ("internal", f"{type(exc).__name__}: {exc}")
     return _finish(inv, code, error, usage)
 

@@ -14,6 +14,7 @@ import argparse
 import contextlib
 import errno
 import io
+import itertools
 import json
 import os
 import subprocess
@@ -184,7 +185,7 @@ def passing_but(change):
 
 
 class ClosedPipe(io.StringIO):
-    """A stdout whose reader is gone: every write fails."""
+    """A stream whose reader is gone: every write fails."""
 
     def write(self, text):
         raise BrokenPipeError(errno.EPIPE, "Broken pipe")
@@ -212,6 +213,11 @@ class LastFlushRefused(io.StringIO):
     def flush(self):
         if self.getvalue().endswith("muster: PASSED\n"):
             raise OSError(errno.ENOSPC, "No space left on device")
+
+
+def replaced(name: str, stream: io.StringIO | None):
+    """Runs of cli.main inside this context have `stream` as sys.stdout or sys.stderr."""
+    return mock.patch.object(cli, "_reconfigure_utf8", lambda: setattr(sys, name, stream))
 
 
 class CheckCase(unittest.TestCase):
@@ -391,6 +397,18 @@ class ValidationTest(CheckCase):
                 self.assertEqual((code, env["error"]), (2, {"kind": "policy", "message": message}))
                 self.assertEqual(err.count("cannot write the summary"), 1, err)
 
+    def test_invalid_policy_with_a_summary_that_fails_once(self):
+        self.write("policy/critical.txt", CRITICAL + "gone/**\n")
+        alone = "the policy is invalid: 1 violation"
+        rows = (("policy", alone, f"muster policy: error: {alone}\n\n"), ("check", INVALID, ""))
+        for command, message, summary in rows:
+            writes = itertools.chain([PermissionError(errno.EACCES, "denied")], itertools.repeat(mock.DEFAULT))
+            patch = mock.patch.object(cli, "write_markdown", wraps=report.write_markdown, side_effect=writes)
+            with self.subTest(command=command), patch:
+                run = self.command(command)
+                self.assertEqual((run.code, run.env["error"]), (2, {"kind": "policy", "message": message}))
+                self.assertEqual(run.summary, summary)
+
     def test_missing_key_exits_two_without_a_section(self):
         self.edit("muster.toml", f'base = "{APP}"\n', "")
         self.assert_usage(self.check("--skip", "policy"), "config", "muster.toml: missing key zones.base")
@@ -436,8 +454,11 @@ class ValidationTest(CheckCase):
 class PolicyChangesTest(CheckCase):
     def test_policy_dropped_from_the_list_runs_from_the_profile_at_the_merge_base(self):
         self.sections('["loc", "tests"]')
+        self.git("commit", "-q", "-a", "-m", "second")
         run = self.check("--base", "main")
         self.assertEqual((run.code, run.names), (0, ["policy", "loc", "tests"]), run.out + run.err)
+        self.assertEqual(run.env["command"], "check")
+        self.assertEqual(run.env["base"], {"ref": "main", "commit": self.git("merge-base", "main", "HEAD")})
         removed = [flag["id"] for flag in run.env["flags"] if flag["kind"] == "section-removed"]
         names = ("policy", "coverage", "duration", "mutation")
         self.assertEqual(sorted(removed), sorted(f"section-removed:muster.toml:{name}#1" for name in names))
@@ -447,6 +468,17 @@ class PolicyChangesTest(CheckCase):
                 run = self.check("--base", "main", *options)
                 self.assertNotIn("policy", run.names)
                 self.assertEqual(run.env["flags"], [])
+        run = self.check("--base", "main", "--only", "policy")
+        self.assertEqual((run.code, run.names), (0, ["policy"]), run.out + run.err)
+
+    def test_profile_at_the_merge_base_that_fails_the_schema_adds_no_section(self):
+        self.sections('"policy"')
+        self.git("commit", "-q", "-a", "-m", "second")
+        self.git("branch", "-f", "main", "HEAD")
+        self.edit("muster.toml", 'sections = "policy"', 'sections = ["loc", "tests"]')
+        run = self.check("--base", "main")
+        self.assertEqual((run.code, run.names), (0, ["loc", "tests"]), run.out + run.err)
+        self.assertIsNotNone(run.env["base"]["commit"])
 
     def test_without_a_merge_base_only_the_current_list_counts(self):
         self.sections('["loc", "tests"]')
@@ -553,8 +585,8 @@ class IsolationTest(CheckCase):
         self.assertEqual(set(check.HEADINGS), set(SECTIONS))
 
     def test_mixed_outcomes(self):
-        bug = {"kind": "internal", "message": "tests: internal error: RuntimeError: tests broke"}  # first of two
-        fatal = {"kind": "usage", "message": "coverage: coverage cannot run"}  # first of two
+        bug = {"kind": "internal", "message": "tests: internal error: RuntimeError: tests broke"}
+        fatal = {"kind": "usage", "message": "coverage: coverage cannot run"}
         # (outcome of each section that does not pass, options, exit, error, verdict of each such section)
         cases = (
             ({"duration": "fatal", "tests": "bug", "mutation": "bug"}, (), 3, bug, "error error error"),
@@ -692,6 +724,15 @@ class FinalLineTest(CheckCase):
         self.assertTrue(text.startswith("## Policy\n"), text)
         self.assertTrue(text.endswith("\n\nmuster: PASSED\n"), text)
 
+    def test_step_summary_is_appended_to(self):
+        self.summary.write_bytes(b"earlier step\n\n")
+        os.environ["GITHUB_STEP_SUMMARY"] = str(self.summary)
+        code, out, err = self.main("check", "--github")
+        text = self.summary.read_bytes().decode("utf-8")
+        self.assertEqual(code, 0, out + err)
+        self.assertTrue(text.startswith("earlier step\n\n## Policy\n"), text)
+        self.assertTrue(text.endswith("\n\nmuster: PASSED\n"), text)
+
     def test_summary_that_cannot_be_written(self):
         taken = self.work / "taken"
         taken.mkdir()
@@ -705,12 +746,17 @@ class FinalLineTest(CheckCase):
     def test_section_error_and_a_summary_that_cannot_be_written(self):
         taken = self.work / "taken"
         taken.mkdir()
-        with mock.patch.dict(cli.ANALYSES, {"loc": stand_in("fatal")}):
-            code, out, err = self.main("check", "--json-out", str(self.json_out), "--summary-file", str(taken))
-        env = json.loads(self.json_out.read_bytes().decode("ascii"))
-        self.assertEqual((code, env["error"]), (2, {"kind": "usage", "message": "loc: loc cannot run"}))
-        self.assertIn(f"cannot write the summary {taken}", err)
-        self.assertEqual(out.splitlines()[-1], "muster: FAILED")
+        rows = (
+            ("fatal", 2, "usage", "loc: loc cannot run"),
+            ("bug", 3, "internal", "loc: internal error: RuntimeError: loc broke"),
+        )
+        for outcome, exit_code, kind, message in rows:
+            with self.subTest(outcome=outcome), mock.patch.dict(cli.ANALYSES, {"loc": stand_in(outcome)}):
+                code, out, err = self.main("check", "--json-out", str(self.json_out), "--summary-file", str(taken))
+                env = json.loads(self.json_out.read_bytes().decode("ascii"))
+                self.assertEqual((code, env["error"]), (exit_code, {"kind": kind, "message": message}))
+                self.assertIn(f"cannot write the summary {taken}", err)
+                self.assertEqual(out.splitlines()[-1], "muster: FAILED")
 
     def test_final_line_that_cannot_be_written(self):
         def write_markdown(path, text, append=True, reserve=0, *, capped=True):
@@ -812,10 +858,17 @@ class StdoutFailureTest(CheckCase):
     def test_no_stdout_at_all(self):
         for options in ((), ("--format", "json")):
             with self.subTest(options=options):
-                with mock.patch.object(cli, "_reconfigure_utf8", lambda: setattr(sys, "stdout", None)):
+                with replaced("stdout", None):
                     run = self.check(*options)
                 self.assert_failed(run, "stdout is closed")
                 self.assertEqual(run.out, "")
+
+    def test_no_stdout_for_another_command(self):
+        error = {"kind": "internal", "message": "cannot write stdout: stdout is closed"}
+        for options, code, expected in (((), 0, None), (("--format", "json"), 3, error)):
+            with self.subTest(options=options), replaced("stdout", None):
+                run = self.command("loc", *options)
+                self.assertEqual((run.code, run.env["exit_code"], run.env["error"]), (code, code, expected), run.err)
 
     def test_failure_only_at_the_final_line(self):
         for stdout in (FinalLineRefused(), LastFlushRefused()):
@@ -839,30 +892,66 @@ class StdoutFailureTest(CheckCase):
                 self.assertEqual(run.section("loc")["errors"], ["loc cannot run"])
                 self.assertTrue(text.endswith(ending.format("loc: loc cannot run")), text)
 
-    def test_pipe_without_a_reader(self):
+
+class DeadPipeTest(CheckCase):
+    """A child process whose stdout, stderr or both write into one pipe without a reader: its exit
+    code also covers the flush at interpreter exit."""
+
+    def child(self, dead: tuple[str, ...], command: str, *options: str) -> Run:
+        self.json_out.unlink(missing_ok=True)
+        self.summary.unlink(missing_ok=True)
         files = ("--json-out", str(self.json_out), "--summary-file", str(self.summary))
-        for options in ((), ("--format", "json")):
-            with self.subTest(options=options):
-                self.json_out.unlink(missing_ok=True)
-                self.summary.unlink(missing_ok=True)
-                reader, writer = os.pipe()
-                os.close(reader)
-                try:
-                    proc = subprocess.run(
-                        [sys.executable, "-I", str(SRC), "--repo", str(self.repo), "check", *files, *options],
-                        cwd=self.work,
-                        stdin=subprocess.DEVNULL,
-                        stdout=writer,
-                        stderr=subprocess.PIPE,
-                    )
-                finally:
-                    os.close(writer)
-                self.assertEqual(proc.returncode, 3, proc.stderr)
-                env = json.loads(self.json_out.read_bytes().decode("ascii"))
-                self.assertEqual((env["exit_code"], env["error"]["kind"]), (3, "internal"))
-                self.assertTrue(env["error"]["message"].startswith("cannot write stdout"), env["error"])
-                summary = self.summary.read_bytes().decode("utf-8")
-                self.assertTrue(summary.endswith("\n\nmuster: FAILED\n"), summary)
+        reader, writer = os.pipe()
+        os.close(reader)
+        try:
+            proc = subprocess.run(
+                [sys.executable, "-I", str(SRC), "--repo", str(self.repo), command, *files, *options],
+                cwd=self.work,
+                stdin=subprocess.DEVNULL,
+                **{name: writer if name in dead else subprocess.PIPE for name in ("stdout", "stderr")},
+            )
+        finally:
+            os.close(writer)
+        out, err = ((raw or b"").decode("utf-8") for raw in (proc.stdout, proc.stderr))
+        env = json.loads(self.json_out.read_bytes().decode("ascii"))
+        return Run(proc.returncode, out, err, env, self.summary.read_bytes().decode("utf-8"))
+
+    def test_stdout(self):
+        for dead, options in itertools.product((("stdout",), ("stdout", "stderr")), ((), ("--format", "json"))):
+            with self.subTest(dead=dead, options=options):
+                run = self.child(dead, "check", *options)
+                error = run.env["error"]
+                self.assertEqual((run.code, run.env["exit_code"], error["kind"]), (3, 3, "internal"), run.err)
+                self.assertTrue(error["message"].startswith("cannot write stdout"), error)
+                self.assertTrue(run.summary.endswith(FAILED_LINE.format(error["message"])), run.summary)
+
+    def test_stderr_only(self):
+        for command, option, final in (("check", "--skip=bogus", "\n\nmuster: FAILED\n"), ("loc", "--bogus", "\n\n")):
+            with self.subTest(command=command):
+                run = self.child(("stderr",), command, option)
+                self.assertEqual((run.code, run.env["exit_code"], run.env["error"]["kind"]), (2, 2, "usage"))
+                self.assertTrue(run.summary.startswith(f"muster {command}: error: "), run.summary)
+                self.assertTrue(run.summary.endswith(final), run.summary)
+
+
+class StderrFailureTest(CheckCase):
+    """A stderr that is missing or cannot be written loses only the diagnostics."""
+
+    def test_bug_of_one_section(self):
+        clean = self.check().verdicts
+        with mock.patch.dict(cli.ANALYSES, {"loc": stand_in("bug")}), replaced("stderr", ClosedPipe()):
+            run = self.check()
+        self.assertEqual((run.code, run.env["exit_code"]), (3, 3))
+        self.assertEqual(run.verdicts, clean | {"loc": "error"})
+        self.assertTrue(run.summary.endswith("\n\nmuster: FAILED\n"), run.summary)
+
+    def test_no_stderr_keeps_stdout_one_document(self):
+        with mock.patch.dict(cli.ANALYSES, {"loc": stand_in("bug")}), replaced("stderr", None):
+            for options, code in ((("--skip", "bogus"), 2), ((), 3)):
+                with self.subTest(options=options):
+                    run = self.check("--format", "json", *options)
+                    self.assertEqual((run.code, json.loads(run.out)), (code, run.env))
+                    self.assertEqual(run.env["exit_code"], code)
 
 
 class BaselineRoundTripTest(CheckCase):

@@ -10,12 +10,16 @@ The envelope has the same shape for every command and every exit code.
 
 from __future__ import annotations
 
+import contextlib
 import json
+import os
+import sys
 import unicodedata
 from collections.abc import Sequence
 from dataclasses import dataclass, field
 from decimal import Decimal
 from pathlib import Path
+from typing import TextIO
 
 from muster import __version__
 from muster.flags import Flag, with_ids
@@ -45,6 +49,29 @@ def escape_data(text: str) -> str:
 
 def escape_property(text: str) -> str:
     return escape_data(text).replace(":", "%3A").replace(",", "%2C")
+
+
+def to_null_device(stream: TextIO | None) -> None:
+    """Point the file descriptor of a broken stream, if it has one, at the null device: otherwise the
+    flush at interpreter exit fails again and the process exits 120."""
+    with contextlib.suppress(Exception):
+        descriptor = stream.fileno()
+        null = os.open(os.devnull, os.O_WRONLY)
+        try:
+            os.dup2(null, descriptor)
+        finally:
+            os.close(null)
+
+
+def print_error(text: str) -> None:
+    """Best effort: a stderr that is missing or cannot be written changes no exit code and no other
+    output. Without the check for None, print() would write to stdout."""
+    if sys.stderr is None:
+        return
+    try:
+        print(text, file=sys.stderr, flush=True)
+    except Exception:  # noqa: BLE001 - a diagnostic must never raise
+        to_null_device(sys.stderr)
 
 
 @dataclass
