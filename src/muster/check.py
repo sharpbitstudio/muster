@@ -35,7 +35,7 @@ from muster import coverage, duration, loc, mutation, policy, tests
 from muster.config import SECTIONS, Config, require
 from muster.gitio import ref_argument
 from muster.policy import PolicyError
-from muster.report import FatalError, Report, code_span, envelope, json_text, one_line
+from muster.report import FatalError, Report, code_span, envelope, json_text, one_line, print_error
 
 HELP = "run the sections of [check] sections: one envelope, one summary"
 HEADINGS = {
@@ -168,7 +168,7 @@ def _run_one(args: argparse.Namespace, cfg: Config, name: str, run: Run) -> Outc
     except FatalError as exc:
         return _isolated(args, name, 2, exc.kind, str(exc))
     except Exception as exc:  # noqa: BLE001 - a bug of one section is isolated, with its traceback
-        traceback.print_exc()
+        print_error(traceback.format_exc().removesuffix("\n"))
         return _isolated(args, name, 3, "internal", f"internal error: {type(exc).__name__}: {exc}")
     rep.code = 0
     return Outcome(rep)

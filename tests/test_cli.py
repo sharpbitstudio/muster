@@ -1531,7 +1531,9 @@ class CheckInputTest(CliCase):
         '[policy]\nsnapshot = "build/muster/snapshot.json"\n\n[coverage]\nreport = "build/jacoco/report.xml"\n\n'
         '[tests]\nresults = "build/test-results/TEST-*.xml"\n\n'
         '[duration]\nsource = "task-json"\ntask_json = "build/reports/tasks.json"\n\n'
-        '[mutation]\nreport = "build/mutation/mutations.xml"\n'
+        '[mutation]\nreport = "build/mutation/mutations.xml"\n\n'
+        '[zones]\nbase = "src/main/java/org/example"\ncritical = "critical.txt"\nstandard = "standard.txt"\n\n'
+        '[check]\nsections = ["loc", "duration", "mutation"]\n'
     )
     FILES = (
         ("build/jacoco/report.xml", "is the file of coverage.report"),
@@ -1548,7 +1550,12 @@ class CheckInputTest(CliCase):
         for path, _ in self.FILES[:-1]:
             (self.repo / path).parent.mkdir(parents=True, exist_ok=True)
             (self.repo / path).write_bytes(f"content of {path}\n".encode("ascii"))
+        (self.repo / "critical.txt").write_bytes(b"# Zone 1: money.\nEngine.java\n")
+        (self.repo / "standard.txt").write_bytes(b"")
         runs = ((), ("--skip", "duration,mutation"))
+        code, _, err = self.run_main("--repo", str(self.repo), "check", "--json-out", "out.json", *runs[1])
+        self.assertEqual(code, 0, err)
+        self.assertEqual([item["name"] for item in self.read_json(self.work / "out.json")["sections"]], ["loc"])
         for skip, option, (path, message) in itertools.product(runs, ("--json-out", "--summary-file"), self.FILES):
             with self.subTest(skip=skip, option=option, path=path):
                 target = self.repo / path
