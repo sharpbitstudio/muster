@@ -11,21 +11,46 @@ from __future__ import annotations
 from collections.abc import Sequence
 from dataclasses import dataclass
 
-SEVERITIES = ("weakening", "info")
+# Kind -> severity. Part of the contract of the envelope: a kind is added, never renamed or removed.
+KINDS = {
+    "critical-file-left-zone": "weakening",
+    "measurement-excluded": "weakening",
+    "exemption-added": "weakening",
+    "exemption-extended": "weakening",
+    "zone-removed": "weakening",
+    "mutation-target-removed": "weakening",
+    "threshold-loosened": "weakening",
+    "full-run-suite-removed": "weakening",
+    "skip-pattern-removed": "weakening",
+    "section-removed": "weakening",
+    "known-variation-added": "weakening",
+    "tool-checksum-changed": "weakening",
+    "policy-file-changed": "info",
+    "mutation-target-added": "info",
+    "threshold-tightened": "info",
+    "zone-changed": "info",
+    "tool-version-changed": "info",
+    "skip-marker": "weakening",
+    "test-count-drop": "weakening",
+    "skipped-rise": "weakening",
+    "budget": "info",
+}
 
 
 @dataclass(frozen=True)
 class Flag:
-    kind: str
-    severity: str  # one of SEVERITIES
+    kind: str  # one of KINDS
+    severity: str  # that of the kind in KINDS
     section: str  # the name of the section that made it
     path: str | None  # a repository-relative POSIX path, or None for a flag about no file
     subject: tuple[str, ...]  # the parts of what changed, a compound subject in several parts
     detail: str  # one line of text
 
     def __post_init__(self) -> None:
-        if self.severity not in SEVERITIES:  # a bug of the section, not an input error
-            raise ValueError(f"flag severity {self.severity!r} is none of {', '.join(SEVERITIES)}")
+        if self.kind not in KINDS:  # a bug of the section, not an input error
+            raise ValueError(f"flag kind {self.kind!r} is not in KINDS")
+        if self.severity != KINDS[self.kind]:
+            raise ValueError(f"flag severity {self.severity!r} is not that of {self.kind}, {KINDS[self.kind]}")
         subject = self.subject
         if not isinstance(subject, tuple) or not subject or not all(isinstance(part, str) for part in subject):
             raise TypeError(f"flag subject {subject!r} is not a non-empty tuple of str")  # a bug as well

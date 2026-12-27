@@ -22,7 +22,7 @@ from pathlib import Path
 from unittest import mock
 
 from muster import __version__, cli
-from muster.report import FatalError, envelope, json_text
+from muster.report import FatalError, envelope, json_text, one_line
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
 IDENTITY = (
@@ -223,12 +223,6 @@ class OldPythonTest(unittest.TestCase):
         code, out, _ = self.run_old("--format", "json", "--summary-file", "summary.md")
         self.assertEqual((code, json.loads(out)["command"]), (2, None))
 
-    def test_unwritable_json_out(self):
-        (self.work / "taken").mkdir()
-        code, _, err = self.run_old("version", "--json-out", "taken")
-        self.assertEqual(code, 2)
-        self.assertIn("muster: error: cannot write --json-out taken", err)
-
     def test_option_with_a_value_is_no_value_of_the_option_before(self):
         code, _, _ = self.run_old("policy", "--json-out", "--summary-file=my dir/summary.md")
         self.assertEqual(code, 2)
@@ -249,6 +243,135 @@ class OldPythonTest(unittest.TestCase):
     def test_other_command_has_no_final_line(self):
         code, out, _ = self.run_old("loc")
         self.assertEqual((code, out), (2, f"::error title=muster::{self.MESSAGE}\n"))
+
+
+def earlier(name="muster", version=1) -> bytes:
+    """An envelope of an earlier run, as far as src/__main__.py looks at one."""
+    return json.dumps({"schema_version": version, "tool": {"name": name}}).encode("ascii")
+
+
+class FallbackJsonOutTest(unittest.TestCase):
+    """The files src/__main__.py writes --json-out over."""
+
+    LIMIT = 200_000
+    MESSAGE = OldPythonTest.MESSAGE
+
+    def setUp(self):
+        self.entry = runpy.run_path(str(REPO_ROOT / "src" / "__main__.py"), run_name="entry_point")
+        module = self.entry["report_error"].__globals__
+        self.enterContext(mock.patch.dict(module, {"JSON_OUT_LIMIT": self.LIMIT}))
+        self.enterContext(contextlib.chdir(self.enterContext(tempfile.TemporaryDirectory())))
+
+    def tree(self) -> dict:
+        return {path: path.read_bytes() if path.is_file() else None for path in Path().rglob("*")}
+
+    def run_old(self, *argv: str) -> str:
+        """Run argv on an older Python; returns what it writes to stderr."""
+        err = io.StringIO()
+        with contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(err):
+            self.assertEqual(self.entry["refuse_old_python"](list(argv), (3, 10)), 2)
+        return err.getvalue()
+
+    def assert_refused(self, json_out: str, *argv: str) -> None:
+        before = self.tree()
+        lines = self.run_old(*argv, "--json-out", json_out).splitlines()
+        self.assertEqual(self.tree(), before)
+        self.assertTrue(lines[0].startswith(f"muster: error: cannot write --json-out {json_out}: "), lines)
+        self.assertEqual(lines[1:], [f"muster: error: {self.MESSAGE}"])
+
+    def test_written_only_over_an_earlier_envelope(self):
+        real = json_text(envelope("loc", exit_code=0)).encode("ascii")
+        full = earlier().ljust(self.LIMIT)
+        rows = (
+            # name, --json-out, the bytes there before (None: no file), written
+            ("a new file", "out.json", None, True),
+            ("a new file in a new folder", "build/new/out.json", None, True),
+            ("an empty file", "out.json", b"", True),
+            ("an earlier envelope", "out.json", real, True),
+            ("an envelope of muster-bootstrap", "out.json", earlier("muster-bootstrap"), True),
+            ("a file of the largest size", "out.json", full, True),
+            ("a file that is too large", "out.json", full + b" ", False),
+            ("other JSON", "out.json", earlier("other"), False),
+            ("a list", "out.json", b"[1]", False),
+            ("a tool that is no object", "out.json", b'{"schema_version": 1, "tool": "muster"}', False),
+            ("schema_version true", "out.json", earlier(version=True), False),
+            ("schema_version 1.0", "out.json", earlier(version=1.0), False),
+            ("not JSON", "out.json", b"schema = 1\n", False),
+            ("JSON nested too deeply", "out.json", b"[" * self.LIMIT, False),
+            ("not UTF-8", "out.json", earlier().decode("ascii").encode("utf-16"), False),
+        )
+        for name, json_out, raw, written in rows:
+            with self.subTest(name), tempfile.TemporaryDirectory() as folder, contextlib.chdir(folder):
+                if raw is not None:
+                    Path(json_out).write_bytes(raw)
+                if not written:
+                    self.assert_refused(json_out, "loc")
+                    continue
+                self.assertEqual(self.run_old("loc", "--json-out", json_out), f"muster: error: {self.MESSAGE}\n")
+                document = json.loads(Path(json_out).read_bytes())
+                self.assertEqual(document, envelope("loc", exit_code=2, error=("usage", self.MESSAGE)))
+
+    def test_never_over_the_profile_or_a_baseline(self):
+        given = ("--repo", "repo", "--config=conf.toml", "check")
+        rows = (
+            # name, --json-out, the words before it, written
+            ("the default profile", "muster.toml", ("check",), False),
+            ("the default profile of --repo", "repo/muster.toml", ("--repo=repo", "check"), False),
+            ("the profile of --config", "./repo/conf.toml", given, False),
+            ("not the default profile with --config", "repo/muster.toml", given, True),
+            ("--config after the command", "conf.toml", ("check", "--config", "conf.toml"), True),
+            ("a baseline", "./base.json", ("check", "--baseline", "base.json"), False),
+            ("the first of two baselines", "base.json", ("tests", "--baseline=base.json", "--baseline", "b2"), False),
+            ("a count whose name is a file", "12", ("check", "--baseline", "12"), True),
+            ("a baseline whose name is a number", "12", ("check", "--baseline", "./12"), False),
+        )
+        for (name, json_out, words, written), exists in itertools.product(rows, (True, False)):
+            with (
+                self.subTest(name, exists=exists),
+                tempfile.TemporaryDirectory() as folder,
+                contextlib.chdir(folder),
+            ):
+                Path("repo").mkdir()
+                if exists:
+                    Path(json_out).write_bytes(earlier())
+                if written:
+                    self.run_old(*words, "--json-out", json_out)
+                    self.assertEqual(json.loads(Path(json_out).read_bytes())["exit_code"], 2)
+                else:
+                    self.assert_refused(json_out, *words)
+
+    def test_folder_and_path_under_a_file(self):
+        Path("taken").mkdir()
+        Path("file").write_bytes(b"")
+        for json_out in ("taken", "file/out.json"):
+            with self.subTest(json_out=json_out):
+                self.assert_refused(json_out, "loc")
+
+    def test_link(self):
+        Path("target.json").write_bytes(earlier())
+        try:
+            os.symlink("target.json", "link.json")
+            os.symlink("missing.json", "dangling.json")
+        except OSError:
+            self.skipTest("cannot create a symbolic link here")
+        for json_out in ("link.json", "dangling.json"):
+            with self.subTest(json_out=json_out):
+                self.assert_refused(json_out, "loc")
+                self.assertTrue(os.path.islink(json_out))
+
+    def test_path_that_cannot_be_read_or_resolved(self):
+        Path("out.json").write_bytes(earlier())
+        for owner, name in ((os, "lstat"), (os.path, "realpath")):
+            with self.subTest(name=name), mock.patch.object(owner, name, side_effect=PermissionError(13, "denied")):
+                err = self.run_old("loc", "--json-out", "out.json")
+            self.assertIn("muster: error: cannot write --json-out out.json: denied\n", err)
+            self.assertEqual(Path("out.json").read_bytes(), earlier())
+
+    def test_message_is_one_line(self):
+        name = "base\n::error::second"
+        lines = self.run_old("check", "--baseline", name, "--json-out", name).splitlines()
+        self.assertEqual(len(lines), 2, lines)
+        self.assertTrue(lines[0].startswith("muster: error: cannot write --json-out base ::error::second: "), lines)
 
 
 class BrokenInstallTest(unittest.TestCase):
@@ -306,6 +429,22 @@ class UsageErrorTest(CliCase):
 
     def test_abbreviation_rejected(self):
         self.assertEqual(self.run_main("version", "--form", "json")[0], 2)
+
+    def test_message_on_stderr_is_one_line(self):
+        value = "first\n::error::second"
+        repo = ("--repo", str(self.repo))
+        rows = (
+            ("version", f"--bogus={value}"),
+            ("version", "--bogus", f"--json-out={value}/out.json"),
+            (*repo, "--config", value, "coverage"),
+            (*repo, "coverage", f"--summary-file=muster.toml/{value}"),
+        )
+        (self.work / "muster.toml").write_bytes(b"")
+        for argv in rows:
+            with self.subTest(argv=argv):
+                code, _, err = self.run_main(*argv)
+                self.assertEqual(code, 2)
+                self.assertEqual([line for line in err.splitlines() if line.startswith("::")], [])
 
     def test_envelope_replaces_existing_json_out(self):
         out_file = self.work / "out.json"
@@ -503,7 +642,7 @@ class ScannedOutputClashTest(CliCase):
         before = target.read_bytes()
         code, _, err = self.run_main("--repo", str(self.repo), *argv)
         self.assertEqual(code, 2, err)
-        self.assertIn(f"error: {message}\n", err)
+        self.assertIn(f"error: {one_line(message)}\n", err)
         self.assertEqual(target.read_bytes(), before)
         self.assertEqual(os.listdir(self.work), [])
 
@@ -785,6 +924,14 @@ class InternalErrorTest(CliCase):
         self.assertEqual(out, "::error title=muster version::RuntimeError: boom\n")
         self.assertIn("Traceback", err)
         self.assertTrue(err.endswith("muster version: error: RuntimeError: boom\n"), err)
+
+    def test_system_exit_is_a_bug_whatever_its_code(self):
+        for given in (0, None, 2, "stop"):
+            with self.subTest(code=given), mock.patch.object(cli, "run_version", side_effect=SystemExit(given)):
+                code, _, err = self.run_main("version", "--json-out", "out.json")
+                expected = version_envelope(3, ("internal", f"SystemExit: {given}"))
+                self.assertEqual((code, self.read_json(self.work / "out.json")), (3, expected))
+                self.assertIn("Traceback", err)
 
     def test_bug_with_format_json(self):
         with mock.patch.object(cli, "run_version", side_effect=KeyError("x")):
@@ -1423,7 +1570,7 @@ class BaselineSpellingTest(SpellingCase):
     def assert_refused(self, argv: list[str], message: str) -> None:
         code, _, err = self.run_main("--repo", str(self.repo), *argv)
         self.assertEqual(code, 2, err)
-        self.assertIn(f"error: {message}\n", err)
+        self.assertIn(f"error: {one_line(message)}\n", err)
         self.assertEqual(self.base.read_bytes(), self.BASELINE)
         self.assertFalse(self.default.exists())
         self.assertEqual(os.listdir(self.work), ["data"])
@@ -1501,7 +1648,7 @@ class CheckOutputTest(SpellingCase):
     def assert_refused(self, argv: list[str], message: str) -> None:
         code, out, err = self.run_main("--repo", str(self.repo), *argv)
         self.assertEqual(code, 2, err)
-        self.assertIn(f"error: {message}\n", err)
+        self.assertIn(f"error: {one_line(message)}\n", err)
         self.assertEqual(out.splitlines()[-1], "muster: FAILED")
         self.assertEqual(self.base.read_bytes(), self.BASELINE)
         self.assertFalse(self.default.exists())

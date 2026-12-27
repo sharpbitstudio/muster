@@ -244,7 +244,7 @@ class KindTest(ChangesCase):
                 self.edit(critical, "# Zone 3: audit.\naudit/**\n", ""), self.append(standard, "audit/*\n"))),
             ("mutation-target-removed", "weakening", PARSER, ("target",), lambda: (
                 self.edit(targets, "codec/Parser.java\n", ""))),
-            ("threshold-lowered", "weakening", profile, ("coverage.floor.line", "0.8->0.5"), lambda: (
+            ("threshold-loosened", "weakening", profile, ("coverage.floor.line", "0.8->0.5"), lambda: (
                 self.append(profile, FLOOR.format("0.5")))),
             ("full-run-suite-removed", "weakening", profile, ("nightly",), lambda: self.edit(profile, SUITE, "")),
             ("skip-pattern-removed", "weakening", profile, ("java", "@Flaky\\b"), lambda: (
@@ -265,7 +265,7 @@ class KindTest(ChangesCase):
             ("tool-version-changed", "info", profile, ("1.2.0->1.3.0",), lambda: (
                 self.edit(profile, 'version = "1.2.0"', 'version = "1.3.0"'))),
         ]  # fmt: skip
-        self.assertEqual(list(dict.fromkeys(row[:2] for row in rows)), list(changes.KINDS))
+        self.assertEqual(list(dict.fromkeys(row[0] for row in rows)), list(changes.KINDS))
         for kind, severity, path, subject, change in rows:
             with self.subTest(kind=kind, path=path):
                 self.reset()
@@ -281,7 +281,7 @@ class KindTest(ChangesCase):
         outcome = self.run_policy()
         ids = [
             fid("exemption-added", RATES, UNTIL),
-            fid("threshold-lowered", "muster.toml", "coverage.floor.line", "0.8->0.5"),
+            fid("threshold-loosened", "muster.toml", "coverage.floor.line", "0.8->0.5"),
             fid("policy-file-changed", "muster.toml", "+3/-0"),
             fid("policy-file-changed", "policy/critical.txt", "+1/-1"),
             fid("policy-file-changed", "policy/exemptions.txt", "+1/-0"),
@@ -291,14 +291,14 @@ class KindTest(ChangesCase):
         commit = self.first
         expected = {"ref": "main", "commit": commit, "evaluated": True, "reason": None, "weakening": 2, "info": 4}
         self.assertEqual(outcome.changes, expected)
-        warning = "::warning title=Policy changes::2 weakening change(s): exemption-added 1, threshold-lowered 1"
+        warning = "::warning title=Policy changes::2 weakening change(s): exemption-added 1, threshold-loosened 1"
         self.assertEqual([line for line in outcome.out.splitlines() if line.startswith("::")], [warning])
         self.assertEqual(outcome.section["verdict"], "warn")
         self.assertTrue(outcome.section["verdict_text"].endswith("; policy changes: 2 weakening, 4 info"))
         subsection = (
             f"### Policy changes\n\nAgainst `main` (merge-base {commit[:10]}): 2 weakening, 4 info.\n\n"
             f"- **exemption-added** `{RATES}`: exempt until `{UNTIL}`\n"
-            "- **threshold-lowered** `muster.toml`: coverage.floor.line lowered from `0.8` to `0.5`\n"
+            "- **threshold-loosened** `muster.toml`: coverage.floor.line lowered from `0.8` to `0.5`\n"
             "- **policy-file-changed** `muster.toml`: +3/-0 lines\n"
             "- **policy-file-changed** `policy/critical.txt`: +1/-1 lines\n"
             "- **policy-file-changed** `policy/exemptions.txt`: +1/-0 lines\n"
@@ -618,8 +618,8 @@ class BaseProfileTest(ChangesCase):
         self.append("muster.toml", FLOOR.format("0.5"))
         outcome = self.run_policy(config="sub/../muster.toml")
         self.assertTrue(outcome.changes["evaluated"], outcome.changes)
-        lowered = fid("threshold-lowered", "muster.toml", "coverage.floor.line", "0.8->0.5")
-        self.assertEqual(outcome.flags("threshold-lowered"), [(lowered, "weakening")])
+        lowered = fid("threshold-loosened", "muster.toml", "coverage.floor.line", "0.8->0.5")
+        self.assertEqual(outcome.flags("threshold-loosened"), [(lowered, "weakening")])
         changed = [(fid("policy-file-changed", "muster.toml", "+3/-0"), "info")]
         self.assertEqual(outcome.flags("policy-file-changed"), changed)
 
@@ -701,9 +701,9 @@ class BaseProfileTest(ChangesCase):
                     self.write("muster.toml", with_key(PROFILE, key, value))
                     outcome = self.run_policy()
                     weakening = lowered == lower_weakens
-                    kind = "threshold-lowered" if weakening else "threshold-tightened"
+                    kind = "threshold-loosened" if weakening else "threshold-tightened"
                     flag = (fid(kind, "muster.toml", key, f"{default}->{value}"), "weakening" if weakening else "info")
-                    found = [*outcome.flags("threshold-lowered"), *outcome.flags("threshold-tightened")]
+                    found = [*outcome.flags("threshold-loosened"), *outcome.flags("threshold-tightened")]
                     self.assertEqual(found, [flag])
                     detail = f"{key} {'lowered' if lowered else 'raised'} from {default} to {value}"
                     self.assertEqual(outcome.detail(kind), [detail])
@@ -741,8 +741,8 @@ class BaseProfileTest(ChangesCase):
             self.skipTest("cannot create a symbolic link here")
         outcome = self.run_policy(config="alias/../muster.toml")  # the system opens configs/muster.toml
         self.assertTrue(outcome.changes["evaluated"], outcome.changes)
-        lowered = fid("threshold-lowered", "configs/muster.toml", "coverage.floor.line", "0.8->0.5")
-        self.assertEqual(outcome.flags("threshold-lowered"), [(lowered, "weakening")])
+        lowered = fid("threshold-loosened", "configs/muster.toml", "coverage.floor.line", "0.8->0.5")
+        self.assertEqual(outcome.flags("threshold-loosened"), [(lowered, "weakening")])
         changed = [(fid("policy-file-changed", "configs/muster.toml", "+3/-0"), "info")]
         self.assertEqual(outcome.flags("policy-file-changed"), changed)
 
@@ -755,8 +755,8 @@ class BaseProfileTest(ChangesCase):
         self.git("checkout", "-q", "feature")
         self.edit("muster.toml", "line = 0.8", "line = 0.75")
         outcome = self.run_policy(ref="upstream")
-        lowered = fid("threshold-lowered", "muster.toml", "coverage.floor.line", "0.8->0.75")
-        found = (outcome.flags("threshold-lowered"), outcome.flags("threshold-tightened"))
+        lowered = fid("threshold-loosened", "muster.toml", "coverage.floor.line", "0.8->0.75")
+        found = (outcome.flags("threshold-loosened"), outcome.flags("threshold-tightened"))
         self.assertEqual(found, ([(lowered, "weakening")], []))
         self.assertEqual(outcome.changes["commit"], fork)
         self.assertNotEqual(self.git("rev-parse", "upstream"), fork)
@@ -765,8 +765,8 @@ class BaseProfileTest(ChangesCase):
         self.append("muster.toml", FLOOR.format("0.5"))
         outcome = self.run_policy(config=f"../{self.top.name}/muster.toml")
         self.assertTrue(outcome.changes["evaluated"], outcome.changes)
-        lowered = fid("threshold-lowered", "muster.toml", "coverage.floor.line", "0.8->0.5")
-        self.assertEqual(outcome.flags("threshold-lowered"), [(lowered, "weakening")])
+        lowered = fid("threshold-loosened", "muster.toml", "coverage.floor.line", "0.8->0.5")
+        self.assertEqual(outcome.flags("threshold-loosened"), [(lowered, "weakening")])
 
     def test_profile_named_with_a_byte_that_is_not_utf8(self):
         if os.name == "nt":
@@ -780,8 +780,8 @@ class BaseProfileTest(ChangesCase):
         self.append(name, FLOOR.format("0.5"))
         outcome = self.run_policy(config=name)
         self.assertTrue(outcome.changes["evaluated"], outcome.changes)
-        lowered = fid("threshold-lowered", name, "coverage.floor.line", "0.8->0.5")
-        self.assertEqual(outcome.flags("threshold-lowered"), [(lowered, "weakening")])
+        lowered = fid("threshold-loosened", name, "coverage.floor.line", "0.8->0.5")
+        self.assertEqual(outcome.flags("threshold-loosened"), [(lowered, "weakening")])
 
     def test_new_and_binary_policy_files_count_their_lines(self):
         rows = [
@@ -1049,7 +1049,7 @@ class SubfolderTest(MovedFileTest):
         self.append("muster.toml", FLOOR.format("0.5"))
         self.move(False, RATES, f"{APP}/codec/Rates.java")
         outcome = self.run_policy()
-        self.assertEqual(outcome.kinds(), {"critical-file-left-zone", "threshold-lowered", "policy-file-changed"})
+        self.assertEqual(outcome.kinds(), {"critical-file-left-zone", "threshold-loosened", "policy-file-changed"})
         self.assertEqual(outcome.detail("critical-file-left-zone"), [LEFT_RATES])
 
 

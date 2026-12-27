@@ -75,7 +75,7 @@ def print_error(text: str) -> None:
         to_null_device(sys.stderr)
 
 
-def message_of(exc: BaseException) -> str:
+def message_of(exc: object) -> str:
     try:
         return str(exc)
     except Exception:  # noqa: BLE001 - a bug in the exception must not hide the failure it reports

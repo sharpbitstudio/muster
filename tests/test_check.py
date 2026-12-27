@@ -661,18 +661,19 @@ class BugAroundTheOutputChecksTest(CheckCase):
         json_out, junit = (self.repo / RESULTS / f"TEST-{suite}.xml" for suite in SUITES)
         # A summary under a source folder is refused before the search for the protected files.
         rows = (
-            ("muster.policy.source_sets", RuntimeError("broke"), 3, junit),
-            ("muster.policy.source_sets", SystemExit(5), 2, junit),
-            ("muster.cli.load", RuntimeError("broke"), 3, self.repo / ENGINE),
+            ("muster.policy.source_sets", RuntimeError("broke"), "RuntimeError: broke", junit),
+            ("muster.policy.source_sets", SystemExit(5), "SystemExit: 5", junit),
+            ("muster.cli.build_parser", SystemExit(0), "SystemExit: 0", junit),
+            ("muster.cli.load", RuntimeError("broke"), "RuntimeError: broke", self.repo / ENGINE),
         )
-        for command, (name, error, expected, summary) in itertools.product(("check", "loc"), rows):
+        for command, (name, error, message, summary) in itertools.product(("check", "loc"), rows):
             before = (json_out.read_bytes(), summary.read_bytes())
             with self.subTest(command=command, name=name, error=error), mock.patch(name, side_effect=error):
                 code, out, err = self.main(command, "--json-out", str(json_out), "--summary-file", str(summary))
                 self.assertEqual((json_out.read_bytes(), summary.read_bytes()), before)
-                self.assertEqual(code, expected, err)
-                self.assertTrue(out.startswith(f"::error title=muster {command}::"), out)
-                self.assertIn(f"muster {command}: error: ", err)
+                self.assertEqual(code, 3, err)
+                self.assertTrue(out.startswith(f"::error title=muster {command}::{message}\n"), out)
+                self.assertTrue(err.endswith(f"\nmuster {command}: error: {message}\n"), err)
                 self.assertEqual(out.endswith("\nmuster: FAILED\n"), command == "check", out)
 
     def test_after_they_have_passed(self):
@@ -905,8 +906,8 @@ class FinalLineRoomTest(CheckCase):
 
 
 class StdoutFailureTest(CheckCase):
-    """A stdout that cannot be written fails a check run in text mode with exit 3, and the summary
-    and the envelope still say so."""
+    """A stdout that cannot be written fails every command with exit 3, and the summary and the
+    envelope still say so."""
 
     def assert_failed(self, run: Run, reason: str) -> None:
         message = f"cannot write stdout: {reason}"
@@ -931,10 +932,19 @@ class StdoutFailureTest(CheckCase):
         self.assertFalse([line for line in lines if line.startswith(("muster", "::error title=muster"))], run.out)
 
     def test_failure_of_another_command(self):
-        self.write("muster.toml", "bogus = 1\n" + PROFILE)
-        run = self.command("loc", stdout=ClosedPipe())
-        self.assertEqual((run.code, run.env["error"]["kind"]), (2, "config"), run.err)
-        self.assertEqual(run.summary, "muster loc: error: muster.toml: unknown key bogus\n\n")
+        # outcome of the section, options, the exit code with a stdout that can be written
+        rows = (("pass", (), 0), ("violation", ("--strict",), 1), ("fatal", (), 2), ("pass", ("--bogus",), 2))
+        streams = ((ClosedPipe, "Broken pipe"), (FullDevice, "No space left on device"))
+        for outcome, options, code in rows:
+            with mock.patch.dict(cli.ANALYSES, {"loc": stand_in(outcome)}):
+                self.assertEqual(self.command("loc", *options).code, code)
+                for stream, reason in streams:
+                    with self.subTest(outcome=outcome, options=options, stream=stream.__name__):
+                        run = self.command("loc", *options, stdout=stream())
+                        message = f"cannot write stdout: {reason}"
+                        error = {"kind": "internal", "message": message}
+                        self.assertEqual((run.code, run.env["exit_code"], run.env["error"]), (3, 3, error), run.err)
+                        self.assertTrue(run.summary.endswith(f"muster loc: error: {message}\n\n"), run.summary)
 
     def test_two_failure_lines_of_another_command(self):
         self.edit("muster.toml", 'include = ["**/*.java"]\n', "")
@@ -961,10 +971,10 @@ class StdoutFailureTest(CheckCase):
 
     def test_no_stdout_for_another_command(self):
         error = {"kind": "internal", "message": "cannot write stdout: stdout is closed"}
-        for options, code, expected in (((), 0, None), (("--format", "json"), 3, error)):
-            with self.subTest(options=options), replaced("stdout", None):
-                run = self.command("loc", *options)
-                self.assertEqual((run.code, run.env["exit_code"], run.env["error"]), (code, code, expected), run.err)
+        for command, options in itertools.product(("loc", "version"), ((), ("--format", "json"), ("--bogus",))):
+            with self.subTest(command=command, options=options), replaced("stdout", None):
+                run = self.command(command, *options, summary=False)
+                self.assertEqual((run.code, run.env["exit_code"], run.env["error"]), (3, 3, error), run.err)
 
     def test_failure_only_at_the_final_line(self):
         for stdout in (FinalLineRefused(), LastFlushRefused()):
@@ -1001,7 +1011,9 @@ class DeadPipeTest(CheckCase):
     def child(self, dead: tuple[str, ...], command: str, *options: str, start: tuple[str, ...] = (str(SRC),)) -> Run:
         self.json_out.unlink(missing_ok=True)
         self.summary.unlink(missing_ok=True)
-        files = ("--json-out", str(self.json_out), "--summary-file", str(self.summary))
+        files = ("--json-out", str(self.json_out))
+        if command != "version":
+            files += ("--summary-file", str(self.summary))
         reader, writer = os.pipe()
         os.close(reader)
         try:
@@ -1015,16 +1027,22 @@ class DeadPipeTest(CheckCase):
             os.close(writer)
         out, err = ((raw or b"").decode("utf-8") for raw in (proc.stdout, proc.stderr))
         env = json.loads(self.json_out.read_bytes().decode("ascii"))
-        return Run(proc.returncode, out, err, env, self.summary.read_bytes().decode("utf-8"))
+        summary = self.summary.read_bytes().decode("utf-8") if self.summary.exists() else ""
+        return Run(proc.returncode, out, err, env, summary)
 
     def test_stdout(self):
-        for dead, options in itertools.product((("stdout",), ("stdout", "stderr")), ((), ("--format", "json"))):
-            with self.subTest(dead=dead, options=options):
-                run = self.child(dead, "check", *options)
+        check_runs = itertools.product((("stdout",), ("stdout", "stderr")), ((), ("--format", "json")))
+        rows = [("check", dead, options, FAILED_LINE) for dead, options in check_runs]
+        lines = {"version": "", "lint": "muster: error: {}\n\n"}  # lint is no command
+        lines |= {name: f"muster {name}: error: {{}}\n\n" for name in ("policy", "loc")}
+        rows += [(command, ("stdout",), (), line) for command, line in lines.items()]
+        for command, dead, options, ending in rows:
+            with self.subTest(command=command, dead=dead, options=options):
+                run = self.child(dead, command, *options)
                 error = run.env["error"]
                 self.assertEqual((run.code, run.env["exit_code"], error["kind"]), (3, 3, "internal"), run.err)
                 self.assertTrue(error["message"].startswith("cannot write stdout"), error)
-                self.assertTrue(run.summary.endswith(FAILED_LINE.format(error["message"])), run.summary)
+                self.assertTrue(run.summary.endswith(ending.format(error["message"])), run.summary)
 
     def test_stderr_only(self):
         starts = ((("stderr",), (str(SRC),)), ((), ("-c", self.CLOSES_STDERR)))

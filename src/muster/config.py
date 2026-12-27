@@ -255,6 +255,7 @@ def array(
             if unique and entry in value[:i]:
                 raise ConfigError(f"{key}: lists {json.dumps(entry)} more than once")
 
+    check.item = item  # read by code that lists the keys of SCHEMA
     return check
 
 
@@ -263,6 +264,7 @@ def table(schema: dict[str, Check], required: tuple[str, ...] = ()) -> Check:
         _expect(key, value, isinstance(value, dict), "a table")
         _check_table(key, value, schema, required)
 
+    check.schema = schema  # read by code that lists the keys of SCHEMA
     return check
 
 
