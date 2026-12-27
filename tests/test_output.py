@@ -487,7 +487,7 @@ def flagged(section: str, kind: str, path: str | None, *subject: str) -> Flag:
 class FlagRecordTest(unittest.TestCase):
     def test_kinds_of_every_section(self):
         others = {"skip-marker": "weakening", "test-count-drop": "weakening", "skipped-rise": "weakening"}
-        self.assertEqual(KINDS, changes.SEVERITY | others | {"budget": "info"})
+        self.assertEqual(KINDS, changes.SEVERITY | others | {"budget": "info", "tool-version-skew": "info"})
 
     def test_kind_and_severity_are_those_of_the_list(self):
         for kind, severity in (("budget", "weakening"), ("skip-marker", "info"), ("budget", ""), ("Budget", "info")):

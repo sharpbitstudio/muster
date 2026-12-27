@@ -387,6 +387,16 @@ def _passed(rep: Report, classification: Classification, targets: int | None) ->
         rep.md += [f"| {md_path(item['path'])} | {item['until']} |" for item in exemptions]
 
 
+def _version_skew(cfg: Config, rep: Report) -> None:
+    pin = cfg.get("tool.version")
+    if pin is None or pin == __version__:
+        return
+    text = f"muster {__version__} runs, but the profile pins {pin}"
+    rep.flag("tool-version-skew", "info", changes.profile_path(cfg), (f"{pin}->{__version__}",), text)
+    rep.annotate("warning", "muster version", text)
+    rep.md += ["", f"**Version**: muster `{__version__}` runs, but the profile pins `{pin}`."]
+
+
 def _write_zones(target: Path, text: str) -> None:
     try:
         target.parent.mkdir(parents=True, exist_ok=True)
@@ -487,6 +497,7 @@ def run(args: argparse.Namespace, cfg: Config, rep: Report) -> None:
     _passed(rep, current.classification, current.targets)
     if getattr(args, "base", None) is not None:
         changes.report(args, cfg, current, rep, today)
+    _version_skew(cfg, rep)
     snapshot = snapshot_path(args, cfg)
     if args.zones_out is None and snapshot is None:
         return

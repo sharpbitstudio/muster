@@ -501,6 +501,16 @@ class PolicyChangesTest(CheckCase):
         run = self.check("--base", "no-such-ref")
         self.assertEqual((run.code, run.names), (0, ["loc", "tests"]))
 
+    def test_version_skew_shows_only_with_the_policy_section(self):
+        self.edit("muster.toml", "schema = 1\n", 'schema = 1\n\n[tool]\nversion = "1.2.0"\n')
+        rows = (((), ["tool-version-skew"], "warn"), (("--skip", "policy"), [], "pass"))
+        for options, kinds, verdict in rows:
+            with self.subTest(options=options), mock.patch("muster.policy.__version__", "1.3.0"):
+                run = self.check(*options)
+                found = (run.code, [flag["kind"] for flag in run.env["flags"]], run.env["verdict"])
+                self.assertEqual(found, (0, kinds, verdict), run.out + run.err)
+                self.assertEqual("title=muster version::" in run.out, bool(kinds))
+
 
 class IsolationTest(CheckCase):
     def test_input_error_of_one_section(self):

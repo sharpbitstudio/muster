@@ -24,7 +24,7 @@ from pathlib import Path
 from unittest import mock
 
 from muster import changes, cli
-from muster.config import Config, ConfigError, load, validate
+from muster.config import Config, ConfigError, load, load_unchecked, validate
 from muster.flags import encode
 from muster.paths import in_loc_set, loc_set
 from muster.policy import check_policy
@@ -206,14 +206,19 @@ class ChangesCase(unittest.TestCase):
         self.git("branch", "-f", "main")
         return self.git("rev-parse", "HEAD")
 
-    def run_policy(self, *options: str, ref: str = "main", config: str | None = None) -> Outcome:
+    def run_policy(
+        self, *options: str, ref: str = "main", config: str | None = None, running: str | None = None
+    ) -> Outcome:
+        """`running` stands in for the version of muster; by default it is the one the profile pins."""
+        running = running or load_unchecked(self.repo, config or "muster.toml").get("tool.version", "1.2.0")
         json_out, summary = self.work / "out.json", self.work / "summary.md"
         json_out.unlink(missing_ok=True)
         summary.unlink(missing_ok=True)
         argv = ["--repo", str(self.repo), *(["--config", config] if config else []), "policy", "--base", ref]
         argv += ["--json-out", str(json_out), "--summary-file", str(summary), *options]
         out, err = io.StringIO(), io.StringIO()
-        with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
+        version = mock.patch("muster.policy.__version__", running)
+        with version, contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
             code = cli.main(argv)
         self.assertEqual(code, 0, out.getvalue() + err.getvalue())
         env = json.loads(json_out.read_bytes().decode("ascii"))
@@ -390,6 +395,7 @@ class NotEvaluatedTest(ChangesCase):
         names = Names("policy/critical.txt", "policy/standard.txt", "policy/exemptions.txt")
         header = malformed_header(names, "# zone four")
         schema_two = PROFILE.replace("schema = 1", "schema = 2")
+        free_version = PROFILE.replace('version = "1.2.0"', 'version = "v1.2 (nightly)"')
         profile, standard = self.put("muster.toml", PROFILE), self.put("policy/standard.txt", STANDARD)
         rows = [
             ("the profile at the merge base is not valid UTF-8", "muster.toml",
@@ -397,6 +403,7 @@ class NotEvaluatedTest(ChangesCase):
             ("the profile at the merge base is not TOML", "muster.toml", self.put("muster.toml", PROFILE + "[source\n"),
              profile),
             (invalid(schema_two), "muster.toml", self.put("muster.toml", schema_two), profile),
+            (invalid(free_version), "muster.toml", self.put("muster.toml", free_version), profile),
             ("policy/targets.txt is missing at the merge base", "policy/targets.txt",
              lambda: (self.repo / "policy/targets.txt").unlink(), self.put("policy/targets.txt", TARGETS)),
             ("policy/standard.txt at the merge base is not valid UTF-8", "policy/standard.txt",
@@ -1051,6 +1058,25 @@ class SubfolderTest(MovedFileTest):
         outcome = self.run_policy()
         self.assertEqual(outcome.kinds(), {"critical-file-left-zone", "threshold-loosened", "policy-file-changed"})
         self.assertEqual(outcome.detail("critical-file-left-zone"), [LEFT_RATES])
+
+
+class VersionSkewTest(ChangesCase):
+    def test_after_the_policy_changes_and_not_one_of_them(self):
+        self.append("muster.toml", FLOOR.format("0.5"))
+        skew = (fid("tool-version-skew", "muster.toml", "1.2.0->1.3.0"), "info")
+        for ref in ("main", "no-such-ref"):
+            with self.subTest(ref=ref):
+                same, other = self.run_policy(ref=ref), self.run_policy(ref=ref, running="1.3.0")
+                self.assertEqual(other.flags(), [*same.flags(), skew])
+                self.assertEqual(other.section, same.section)
+                line = "**Version**: muster `1.3.0` runs, but the profile pins `1.2.0`."
+                self.assertEqual(other.summary, f"{same.summary}{line}\n\n")
+
+    def test_profile_outside_the_repository_has_no_path(self):
+        outside = self.work / "outside.toml"
+        outside.write_bytes(PROFILE.encode("ascii"))
+        flag = self.run_policy(config=str(outside), running="1.3.0").env["flags"][-1]
+        self.assertEqual((flag["id"], flag["path"]), ("tool-version-skew::1.2.0->1.3.0#1", None))
 
 
 class SideSetsTest(ChangesCase):

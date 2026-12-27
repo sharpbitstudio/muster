@@ -54,6 +54,11 @@ _DRIVE = re.compile(r"[A-Za-z]:")
 SHA256 = re.compile(r"[0-9a-f]{64}")  # a SHA-256 digest in lower-case hex (the profile, the snapshot)
 # A trailer key as the format of `git log` takes it as it is: ASCII letters, digits and -.
 TRAILER_KEY = re.compile(r"[A-Za-z0-9][A-Za-z0-9-]*", re.ASCII)
+# A pinned version becomes part of a URL and a folder name outside this package: never let more through.
+TOOL_VERSION = re.compile(
+    r"(?!.{65})(?:0|[1-9][0-9]*)(?:\.(?:0|[1-9][0-9]*)){2}(?:-[A-Za-z0-9-]+(?:\.[A-Za-z0-9-]+)*)?"
+)
+TOOL_VERSION_SHAPE = "X.Y.Z or X.Y.Z-<label>, at most 64 characters"
 _MISSING = object()
 # The range of a TOML integer: 64-bit signed.
 INT_MIN, INT_MAX = -(2**63), 2**63 - 1
@@ -300,7 +305,12 @@ _STRINGS = array(string())
 
 SCHEMA: dict[str, Check] = {
     "schema": _schema_version,
-    "tool": table({"version": string(), "sha256": string(pattern=SHA256, shape="64 lower-case hex digits")}),
+    "tool": table(
+        {
+            "version": string(pattern=TOOL_VERSION, shape=TOOL_VERSION_SHAPE),
+            "sha256": string(pattern=SHA256, shape="64 lower-case hex digits"),
+        }
+    ),
     "source": table(
         {
             "roots": array(path(), non_empty=True),
