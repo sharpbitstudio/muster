@@ -388,6 +388,56 @@ class BaseOptionTest(PolicyCase):
                 report.assert_not_called()
 
 
+class VersionSkewTest(PolicyCase):
+    PIN = PROFILE + '\n[tool]\nversion = "1.2.0"\n'
+
+    def setUp(self):
+        super().setUp()
+        self.enterContext(mock.patch("muster.policy.__version__", "1.3.0"))
+
+    def test_other_version_without_a_base(self):
+        self.write("muster.toml", self.PIN)
+        text = "muster 1.3.0 runs, but the profile pins 1.2.0"
+        flag = {
+            "id": "tool-version-skew:muster.toml:1.2.0->1.3.0#1",
+            "kind": "tool-version-skew",
+            "severity": "info",
+            "section": "policy",
+            "path": "muster.toml",
+            "detail": text,
+        }
+        line = "**Version**: muster `1.3.0` runs, but the profile pins `1.2.0`."
+        for options in ((), ("--strict",)):
+            with self.subTest(options=options):
+                (self.work / "summary.md").unlink(missing_ok=True)
+                found = self.policy("--json-out", "out.json", "--summary-file", "summary.md", *options)
+                self.assertEqual(found, (0, f"::warning title=muster version::{text}\n{VERDICT}", ""))
+                env = self.read_json(self.work / "out.json")
+                self.assertEqual((env["flags"], env["sections"][0]["verdict"]), ([flag], "warn"))
+                self.assertIsNone(env["sections"][0]["data"]["changes"])
+                summary = (self.work / "summary.md").read_text(encoding="utf-8")
+                self.assertTrue(summary.endswith(f" | 2026-05-30 |\n\n{line}\n\n"), summary)
+
+    def test_nothing_to_report(self):
+        rows = (
+            ("the running version", self.PIN.replace("1.2.0", "1.3.0")),
+            ("no [tool]", PROFILE),
+            ("only a checksum", PROFILE + f'\n[tool]\nsha256 = "{"a" * 64}"\n'),
+        )
+        for name, profile in rows:
+            with self.subTest(name=name):
+                self.write("muster.toml", profile)
+                self.assertEqual(self.policy("--json-out", "out.json"), (0, VERDICT, ""))
+                self.assertEqual(self.read_json(self.work / "out.json")["flags"], [])
+
+    def test_invalid_policy_has_no_skew(self):
+        self.write("muster.toml", self.PIN)
+        self.unclassify()
+        code, out, _ = self.policy("--json-out", "out.json")
+        self.assertEqual((code, self.read_json(self.work / "out.json")["flags"]), (2, []))
+        self.assertNotIn("muster version", out)
+
+
 class ZoneListOutputTest(PolicyCase):
     def test_rows(self):
         self.assertEqual(self.policy("--zones-out", "zones.tsv")[0], 0)

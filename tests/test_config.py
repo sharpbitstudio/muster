@@ -23,6 +23,7 @@ from muster.config import (
     DEFAULT_BUDGET_TRAILER,
     FILE_KEYS,
     SCHEMA,
+    TOOL_VERSION_SHAPE,
     Config,
     ConfigError,
     _exact_case,
@@ -34,6 +35,36 @@ from muster.config import (
 )
 
 DRIVE = "C" + ":"
+
+# (value of tool.version, whether it is accepted); public, since every reader of a pin must agree on these rows.
+TOOL_VERSION_ROWS = (
+    ("0.1.0", True),
+    ("10.20.30", True),
+    ("1.2.3-rc.1", True),
+    ("1.2.3-a-b", True),
+    ("1.2.3-" + "a" * 58, True),  # 64 characters
+    ("1.2.3-" + "a" * 59, False),
+    ("", False),
+    ("1.2", False),
+    ("1.2.3.4", False),
+    ("01.2.3", False),
+    ("1.02.3", False),
+    ("1.2.03", False),
+    ("v1.2.3", False),
+    ("0.1.0.dev0", False),
+    ("1.2.3-", False),
+    ("1.2.3-a..b", False),
+    ("1.2.3-a.", False),
+    ("1.2.3+x", False),
+    ("1.2.3-a_b", False),
+    ("1.2.3-a/b", False),
+    ("../1.2.3", False),
+    (" 1.2.3", False),
+    ("1.2.3\n", False),
+    ("1.2.3-a\n", False),
+    ("1.2." + chr(0x0663), False),  # an Arabic-Indic digit
+    ("1.2.3-" + chr(0xE9), False),  # a letter with an accent
+)
 
 EXAMPLE = r"""
 schema = 1
@@ -583,6 +614,15 @@ class SchemaVersionTest(ValidateCase):
 
 
 class StringShapeTest(ValidateCase):
+    def test_tool_version(self):
+        for value, accepts in TOOL_VERSION_ROWS:
+            with self.subTest(value=value):
+                if accepts:
+                    validate(doc("tool.version", value))
+                else:
+                    message = f"tool.version: must be {TOOL_VERSION_SHAPE}"
+                    self.assertEqual(self.error(doc("tool.version", value)), message)
+
     def test_sha256(self):
         validate(doc("tool.sha256", "0123456789abcdef" * 4))
         for value in ("0123456789ABCDEF" * 4, "0123456789abcdef" * 4 + "0", ("0123456789abcdef" * 4)[1:], "g" * 64):

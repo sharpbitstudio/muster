@@ -170,7 +170,7 @@ def _number(value: int | float) -> str:
     return repr(value) if isinstance(value, float) else str(value)
 
 
-def _profile_path(cfg: Config) -> str | None:
+def profile_path(cfg: Config) -> str | None:
     """The path of the profile relative to the repository root, normalized; None when it is outside.
     The folder of the profile is resolved as the system opens it (os.path.realpath(), so that
     `alias/../muster.toml` goes through the folder the link `alias` leads to, and
@@ -215,7 +215,7 @@ def _grammar_problem(base: Config, lines: dict[str, list[str]]) -> str | None:
 def _read_base(cfg: Config, commit: str) -> BaseSide:
     """The profile at `commit` and the policy files it names, read through git. It never raises: a
     problem is the reason of the side."""
-    profile = _profile_path(cfg)
+    profile = profile_path(cfg)
     if profile is None:
         return BaseSide(None, reason="the profile is outside the repository")
     try:

@@ -30,6 +30,7 @@ KINDS = {
     "threshold-tightened": "info",
     "zone-changed": "info",
     "tool-version-changed": "info",
+    "tool-version-skew": "info",
     "skip-marker": "weakening",
     "test-count-drop": "weakening",
     "skipped-rise": "weakening",
