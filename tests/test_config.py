@@ -22,6 +22,7 @@ from muster.config import (
     DEFAULT_BUDGET_RATIO,
     DEFAULT_BUDGET_TRAILER,
     FILE_KEYS,
+    SCHEMA,
     Config,
     ConfigError,
     _exact_case,
@@ -224,6 +225,17 @@ class ExampleTest(ValidateCase):
 
     def test_empty_document(self):
         validate({})
+
+    def test_keys_of_the_schema_can_be_listed(self):
+        def keys(prefix, check):
+            if hasattr(check, "schema"):
+                return [key for name, nested in check.schema.items() for key in keys(f"{prefix}.{name}", nested)]
+            if hasattr(getattr(check, "item", None), "schema"):
+                return keys(f"{prefix}[]", check.item)
+            return [prefix]
+
+        found = {key for name, check in SCHEMA.items() for key in keys(name, check)}
+        self.assertLessEqual({"coverage.floor.line", "mutation.known_variation[].line", "language[].name"}, found)
 
 
 class UnknownKeyTest(ValidateCase):

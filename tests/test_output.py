@@ -10,9 +10,9 @@ import unittest
 from pathlib import Path
 from unittest import mock
 
-from muster import __version__, report
+from muster import __version__, changes, report
 from muster.config import ConfigError, validate
-from muster.flags import SEVERITIES, Flag, encode, identity, with_ids
+from muster.flags import KINDS, Flag, encode, identity, with_ids
 from muster.report import (
     Report,
     cap_markdown,
@@ -480,30 +480,31 @@ class EnvelopeTest(unittest.TestCase):
         self.assertEqual(env["verdict"], "error")
 
 
-def flagged(section: str, kind: str, path: str | None, *subject: str, severity: str = "weakening") -> Flag:
-    return Flag(kind, severity, section, path, subject, f"{kind} in {section}")
+def flagged(section: str, kind: str, path: str | None, *subject: str) -> Flag:
+    return Flag(kind, KINDS[kind], section, path, subject, f"{kind} in {section}")
 
 
 class FlagRecordTest(unittest.TestCase):
-    def test_severity_is_weakening_or_info(self):
-        self.assertEqual(SEVERITIES, ("weakening", "info"))
-        for severity in SEVERITIES:
-            self.assertEqual(flagged("tests", "probe", None, "abc", severity=severity).severity, severity)
-        for severity in ("warning", "Info", ""):
-            with self.subTest(severity=severity), self.assertRaises(ValueError):
-                flagged("tests", "probe", None, "abc", severity=severity)
+    def test_kinds_of_every_section(self):
+        others = {"skip-marker": "weakening", "test-count-drop": "weakening", "skipped-rise": "weakening"}
+        self.assertEqual(KINDS, changes.SEVERITY | others | {"budget": "info"})
+
+    def test_kind_and_severity_are_those_of_the_list(self):
+        for kind, severity in (("budget", "weakening"), ("skip-marker", "info"), ("budget", ""), ("Budget", "info")):
+            with self.subTest(kind=kind, severity=severity), self.assertRaises(ValueError):
+                Flag(kind, severity, "loc", None, ("abc",), "a flag")
 
     def test_subject_is_a_non_empty_tuple_of_str(self):
-        self.assertEqual(Flag("probe", "info", "tests", None, ("abc",), "one").subject, ("abc",))
+        self.assertEqual(Flag("budget", "info", "loc", None, ("abc",), "one").subject, ("abc",))
         for subject in ("abc", ["abc"], ("abc", 7), (None,), ()):
             with self.subTest(subject=subject), self.assertRaises(TypeError):
-                Flag("probe", "info", "tests", None, subject, "a probe")
+                Flag("budget", "info", "loc", None, subject, "a flag")
 
     def test_detail_is_one_line(self):
-        self.assertEqual(Flag("probe", "info", "tests", None, ("abc",), "one plain line").detail, "one plain line")
+        self.assertEqual(Flag("budget", "info", "loc", None, ("abc",), "one plain line").detail, "one plain line")
         for detail in ("first\nsecond", "a\r", "first" + chr(0x2028) + "second"):
             with self.subTest(detail=detail), self.assertRaises(ValueError):
-                Flag("probe", "info", "tests", None, ("abc",), detail)
+                Flag("budget", "info", "loc", None, ("abc",), detail)
 
     def test_encode(self):
         cases = {"%": "%25", ":": "%3A", "#": "%23", "%3A": "%253A", "a:b#c%d": "a%3Ab%23c%25d", "src/app": "src/app"}
@@ -518,14 +519,14 @@ class FlagRecordTest(unittest.TestCase):
         self.assertEqual(identity(two), "skip-pattern-removed:muster.toml:java:aux%3Amarker")
         odd = flagged("tests", "skip-marker", "src/odd:name#1.py", "abc")
         self.assertEqual(identity(odd), "skip-marker:src/odd%3Aname%231.py:abc")
-        self.assertEqual(identity(flagged("tests", "count-drop", None, "9->7")), "count-drop::9->7")
+        self.assertEqual(identity(flagged("tests", "test-count-drop", None, "9->7")), "test-count-drop::9->7")
 
     def test_ids_count_each_identity_in_the_list(self):
         flags = [
             flagged("tests", "skip-marker", "src/app.py", "abc"),
             flagged("tests", "skip-marker", "src/app.py", "def"),
             flagged("tests", "skip-marker", "src/app.py", "abc"),
-            flagged("policy", "skip-marker", "src/app.py", "abc", severity="info"),
+            flagged("policy", "skip-marker", "src/app.py", "abc"),
         ]
         items = with_ids(flags)
         ids = [item["id"] for item in items]
@@ -543,7 +544,7 @@ class FlagRecordTest(unittest.TestCase):
             {
                 "id": "skip-marker:src/app.py:abc#3",
                 "kind": "skip-marker",
-                "severity": "info",
+                "severity": "weakening",
                 "section": "policy",
                 "path": "src/app.py",
                 "detail": "skip-marker in policy",
@@ -556,11 +557,11 @@ class FlagRecordTest(unittest.TestCase):
 class ReportFlagTest(unittest.TestCase):
     def test_flag_changes_no_state(self):
         for strict in (False, True):
-            for severity in SEVERITIES:
-                with self.subTest(strict=strict, severity=severity):
+            for kind, severity in (("skip-marker", "weakening"), ("budget", "info")):
+                with self.subTest(strict=strict, kind=kind):
                     rep = Report("tests", strict=strict)
-                    rep.flag("skip-marker", severity, "src/app.py", ["abc", "def"], "a marker")
-                    expected = Flag("skip-marker", severity, "tests", "src/app.py", ("abc", "def"), "a marker")
+                    rep.flag(kind, severity, "src/app.py", ["abc", "def"], "a flag")
+                    expected = Flag(kind, severity, "tests", "src/app.py", ("abc", "def"), "a flag")
                     self.assertEqual(rep.flags, [expected])
                     self.assertEqual((rep.violation, rep.warned, rep.annotations), (False, False, []))
                     self.assertEqual((rep.violations, rep.errors), ([], []))
@@ -570,13 +571,13 @@ class ReportFlagTest(unittest.TestCase):
         self.assertEqual(Report("tests").flags, [])
 
     def test_subject_is_a_sequence_of_str(self):
-        rep = Report("tests")
-        rep.flag("probe", "info", None, ("abc",), "a tuple")
-        rep.flag("probe", "info", None, ["def", "ghi"], "a list")
+        rep = Report("loc")
+        rep.flag("budget", "info", None, ("abc",), "a tuple")
+        rep.flag("budget", "info", None, ["def", "ghi"], "a list")
         self.assertEqual([flag.subject for flag in rep.flags], [("abc",), ("def", "ghi")])
         for subject in ("abc", ["abc", 7]):
             with self.subTest(subject=subject), self.assertRaises(TypeError):
-                rep.flag("probe", "info", None, subject, "a probe")
+                rep.flag("budget", "info", None, subject, "a flag")
         self.assertEqual(len(rep.flags), 2)
 
 
@@ -607,11 +608,11 @@ class EnvelopeFlagsTest(unittest.TestCase):
 
     def test_flags_stay_on_an_error_exit(self):
         rep = Report("tests")
-        rep.flag("count-drop", "weakening", None, ["9->7"], "fewer tests ran")
+        rep.flag("test-count-drop", "weakening", None, ["9->7"], "fewer tests ran")
         for code in (2, 3):
             with self.subTest(code=code):
                 env = envelope("tests", exit_code=code, sections=[rep], error=("config", "bad key"))
-                self.assertEqual([item["id"] for item in env["flags"]], ["count-drop::9->7#1"])
+                self.assertEqual([item["id"] for item in env["flags"]], ["test-count-drop::9->7#1"])
                 self.assertEqual(env["verdict"], "error")
         self.assertEqual(envelope("tests", exit_code=2, error=("usage", "bad option"))["flags"], [])
 

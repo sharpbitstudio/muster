@@ -33,6 +33,7 @@ from datetime import date
 from pathlib import Path
 from typing import TYPE_CHECKING
 
+from muster import flags
 from muster.config import POLICY_FILES, Config, ConfigError, listed_folders, validate
 from muster.config import path as path_check
 from muster.gitio import (
@@ -54,28 +55,28 @@ from muster.zones import STANDARD_ZONE, ZONE_NAME, Names, classify, exemption_en
 if TYPE_CHECKING:
     from muster.policy import CheckedPolicy
 
-# Every kind of flag of this section with its severity, in the order of the flags.
+# Every kind of flag of this section, in the order of the flags.
 KINDS = (
-    ("critical-file-left-zone", "weakening"),
-    ("measurement-excluded", "weakening"),
-    ("exemption-added", "weakening"),
-    ("exemption-extended", "weakening"),
-    ("zone-removed", "weakening"),
-    ("mutation-target-removed", "weakening"),
-    ("threshold-lowered", "weakening"),
-    ("full-run-suite-removed", "weakening"),
-    ("skip-pattern-removed", "weakening"),
-    ("section-removed", "weakening"),
-    ("known-variation-added", "weakening"),
-    ("tool-checksum-changed", "weakening"),
-    ("policy-file-changed", "info"),
-    ("mutation-target-added", "info"),
-    ("threshold-tightened", "info"),
-    ("zone-changed", "info"),
-    ("tool-version-changed", "info"),
+    "critical-file-left-zone",
+    "measurement-excluded",
+    "exemption-added",
+    "exemption-extended",
+    "zone-removed",
+    "mutation-target-removed",
+    "threshold-loosened",
+    "full-run-suite-removed",
+    "skip-pattern-removed",
+    "section-removed",
+    "known-variation-added",
+    "tool-checksum-changed",
+    "policy-file-changed",
+    "mutation-target-added",
+    "threshold-tightened",
+    "zone-changed",
+    "tool-version-changed",
 )
-SEVERITY = dict(KINDS)
-_ORDER = {kind: i for i, (kind, _) in enumerate(KINDS)}
+SEVERITY = {kind: flags.KINDS[kind] for kind in KINDS}
+_ORDER = {kind: i for i, kind in enumerate(KINDS)}
 ITEMS_SHOWN = 40  # of each kind in the Markdown
 TITLE = "Policy changes"
 BASE_PROFILE = "the profile at the merge base"
@@ -476,7 +477,7 @@ def _profile_items(cfg: Config, base: Config, profile: str) -> list[Item]:
         if was == now:
             continue
         lowered = now < was
-        kind = "threshold-lowered" if lowered == lower_weakens else "threshold-tightened"
+        kind = "threshold-loosened" if lowered == lower_weakens else "threshold-tightened"
         detail = _plain(f"{key} {'lowered' if lowered else 'raised'} from ")
         detail += ((_number(was), True), (" to ", False), (_number(now), True))
         items.append(Item(kind, profile, (key, f"{_number(was)}->{_number(now)}"), detail))
@@ -668,7 +669,7 @@ def _markdown(ref: str, commit: str | None, reason: str | None, items: list[Item
     lines = ["", f"### {TITLE}", "", head]
     if items:
         lines.append("")
-    for kind, _ in KINDS:
+    for kind in KINDS:
         found = [item for item in items if item.kind == kind]
         lines += [item.markdown() for item in found[:ITEMS_SHOWN]]
         if len(found) > ITEMS_SHOWN:
@@ -697,7 +698,7 @@ def _publish(rep: Report, ref: str, commit: str | None, reason: str | None, item
     if reason is not None:  # only info items then: one annotation of this section at most
         rep.annotate("warning", TITLE, f"policy changes not evaluated: {one_line(reason)}")
     elif counts["weakening"]:
-        weakening = [kind for kind, severity in KINDS if severity == "weakening" and kind in by_kind]
+        weakening = [kind for kind in KINDS if SEVERITY[kind] == "weakening" and kind in by_kind]
         shown = ", ".join(f"{kind} {by_kind[kind]}" for kind in weakening)
         rep.annotate("warning", TITLE, f"{counts['weakening']} weakening change(s): {shown}")
     if reason is None:

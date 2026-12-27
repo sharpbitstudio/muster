@@ -20,7 +20,7 @@ that --before, --after, --diff-file and --baseline (a value that is not a count)
 argv, and the JUnit files under the folders of --junit-before and --junit-after, are refused too, as
 far as they can be found. These best-effort checks do not refuse what only a command would find,
 the JUnit files of tests.results (a glob); and the fallback in src/__main__.py, for an older Python
-or a broken install, writes --json-out without any check. Once that holds, the outputs that must not
+or a broken install, has a narrower check of --json-out. Once that holds, the outputs that must not
 outlive a failed run are removed before the command does anything else, and those removed when the
 run fails go on any exit 2 or 3. With `policy --base` and `check --base`, the profile at the merge
 base, the policy files it names and its source and test folders count as inputs and folders as
@@ -34,9 +34,12 @@ profile at the merge base, whichever sections run; its protected files are those
 its outputs are only the envelope and the summary (by default <[output].dir>/check.md). It ends with
 a final line, `muster: PASSED` on exit 0 and `muster: FAILED` on any other exit, written once the
 exit code is final: last on stdout in text mode, and as the last paragraph of the summary, for which
-every earlier write of the run keeps report.FINAL_LINE_RESERVE free under the cap. A stdout that
-cannot be written, at a print or at the flush before the final line is chosen, makes a check run
-exit 3 in text mode as in JSON mode; nothing more goes to stdout, and the files still say so.
+every earlier write of the run keeps report.FINAL_LINE_RESERVE free under the cap.
+
+A stdout that is missing, or that fails at a write or at the flush, makes every command exit 3, in
+text mode as in JSON mode and in place of any other code; nothing more goes to stdout, and the files
+still say so. Only the final line of `check` comes after that flush: a failure there changes no exit
+code.
 """
 
 from __future__ import annotations
@@ -95,9 +98,16 @@ class UsageError(FatalError):
         self.usage = usage
 
 
+class _HelpPrinted(Exception):
+    pass
+
+
 class _Parser(argparse.ArgumentParser):
     def error(self, message: str):  # argparse would print and exit 2; main() reports it instead
         raise UsageError(message, self.format_usage())
+
+    def exit(self, status: int = 0, message: str | None = None):  # argparse calls it only for --help
+        raise _HelpPrinted
 
 
 # (label, path, removed before the command runs, removed when the run ends with exit 2 or 3)
@@ -563,7 +573,7 @@ def _refuse_profile_clashes(
 
     It does not refuse what only a command would find: a JUnit file of tests.results (a glob). Nor
     does the fallback in src/__main__.py, for an older Python or a broken install, run it: that one
-    writes --json-out without any check."""
+    has a narrower check of --json-out."""
     try:
         root = None if "\0" in (repo or "") else _repo_root(repo)
     except UsageError:  # the folder cannot be resolved
@@ -663,7 +673,7 @@ def _refuse_scanned_base(
 
 def run_version(args: argparse.Namespace, inv: Invocation) -> int:
     if inv.fmt == "text":
-        print(f"muster {__version__}")
+        _print(inv, f"muster {__version__}")
     return EXIT_PASS
 
 
@@ -797,7 +807,7 @@ def run_check(args: argparse.Namespace, inv: Invocation, json_out: str | None, s
     if failure is None:
         return code
     if code in (EXIT_USAGE, EXIT_INTERNAL):  # the error of a section stays the one reported
-        print_error(f"muster: error: {failure}")
+        print_error(one_line(f"muster: error: {failure}"))
         return code
     raise failure
 
@@ -809,23 +819,15 @@ def _report_section(inv: Invocation, rep: Report, fatal: bool = False) -> None:
     except UsageError as exc:
         if not fatal:
             raise
-        print_error(f"muster: error: {exc}")  # the fatal finding stays the error reported
+        print_error(one_line(f"muster: error: {exc}"))  # the fatal finding stays the error reported
         if inv.command == "check":
             inv.summary = None
     _print_section(inv, rep)
 
 
 def _print_section(inv: Invocation, rep: Report) -> None:
-    """In text mode, the annotations and the verdict line of the section. In a check run a stdout
-    failure is kept (_print()) and the run goes on; any other command raises it."""
-    if inv.fmt != "text":
-        return
-    if inv.command == "check":
+    if inv.fmt == "text":
         _print(inv, *rep.annotations, one_line(rep.verdict))
-        return
-    for line in rep.annotations:
-        print(line)
-    print(one_line(rep.verdict))
 
 
 def _print(inv: Invocation, *lines: str) -> None:
@@ -892,7 +894,7 @@ def _remove_failed_outputs(inv: Invocation) -> None:
         try:
             path.unlink(missing_ok=True)
         except OSError as exc:
-            print_error(f"muster: error: cannot remove {label}: {exc.strerror or exc}")
+            print_error(one_line(f"muster: error: cannot remove {label}: {exc.strerror or exc}"))
 
 
 def _write_failure_line(inv: Invocation, line: str) -> None:
@@ -920,8 +922,9 @@ def _report_failure(inv: Invocation, message: str, usage: str) -> None:
         _print(inv, f"::error title={escape_property(name)}::{escape_data(message)}")
     if usage:
         print_error(usage.removesuffix("\n"))
-    print_error(f"{name}: error: {message}")
-    _write_failure_line(inv, f"{name}: error: {one_line(message)}")
+    line = one_line(f"{name}: error: {message}")
+    print_error(line)
+    _write_failure_line(inv, line)
 
 
 def _finish(inv: Invocation, code: int, error: tuple[str, str] | None, usage: str = "") -> int:
@@ -936,7 +939,7 @@ def _finish(inv: Invocation, code: int, error: tuple[str, str] | None, usage: st
         code, error = EXIT_INTERNAL, ("internal", f"cannot write stdout: {inv.stdout_error}")
         message = _write_json_out(inv, build())
         if message is not None:
-            print_error(f"muster: error: {message}")
+            print_error(one_line(f"muster: error: {message}"))
         _remove_failed_outputs(inv)
         _report_failure(inv, error[1], "")  # it writes nothing more to stdout
 
@@ -948,7 +951,7 @@ def _finish(inv: Invocation, code: int, error: tuple[str, str] | None, usage: st
     message = _write_json_out(inv, text)
     if message is not None:
         if code in (EXIT_USAGE, EXIT_INTERNAL):  # the first error stays the one reported
-            print_error(f"muster: error: {message}")
+            print_error(one_line(f"muster: error: {message}"))
         else:
             code, error, usage = EXIT_USAGE, ("usage", message), ""
             text = build()
@@ -963,7 +966,7 @@ def _finish(inv: Invocation, code: int, error: tuple[str, str] | None, usage: st
         except (OSError, ValueError) as exc:  # a closed pipe or stream
             _stdout_failed(inv, exc)
             fail_on_stdout()
-    elif inv.command == "check":  # the final line follows only what reached stdout
+    else:  # before the final line of `check`, which follows only what reached stdout
         _flush_stdout(inv)
         if inv.stdout_error is not None:
             fail_on_stdout()
@@ -988,7 +991,7 @@ def _write_final_line(inv: Invocation, code: int) -> None:
             inv.summary_written = True
         except Exception as exc:  # noqa: BLE001 - the final line must never raise
             reason = getattr(exc, "strerror", None) or exc
-            print_error(f"muster: error: cannot write the summary {inv.summary_name}: {reason}")
+            print_error(one_line(f"muster: error: cannot write the summary {inv.summary_name}: {reason}"))
     if inv.fmt == "text":
         _print(inv, line)
         _flush_stdout(inv)
@@ -1023,25 +1026,23 @@ def _main(argv: list[str]) -> int:
         error = inv.error
     except FatalError as exc:
         code, error, usage = EXIT_USAGE, (exc.kind, str(exc)), getattr(exc, "usage", "")
-    except SystemExit as exc:  # argparse --help
-        if exc.code in (0, None):
-            return EXIT_PASS
-        _disarm_unchecked(inv)
-        code, error = EXIT_USAGE, ("usage", f"bad arguments (exit {exc.code})")
-    except Exception as exc:  # noqa: BLE001 - a bug still ends with an envelope and exit 3
+    except _HelpPrinted:
+        return EXIT_PASS
+    except (Exception, SystemExit) as exc:  # noqa: BLE001 - a bug still ends with an envelope and exit 3
         print_error(traceback.format_exc().removesuffix("\n"))
         _disarm_unchecked(inv)
-        code, error = EXIT_INTERNAL, ("internal", f"{type(exc).__name__}: {message_of(exc)}")
+        reason = message_of(exc.code if isinstance(exc, SystemExit) else exc)
+        code, error = EXIT_INTERNAL, ("internal", f"{type(exc).__name__}: {reason}")
     return _finish(inv, code, error, usage)
 
 
 def main(argv: list[str] | None = None) -> int:
-    """Run muster; returns the exit code and never raises an Exception."""
+    """Run muster; returns the exit code and never raises an Exception or a SystemExit."""
     try:
         with contextlib.redirect_stdout(_open(sys.stdout)), contextlib.redirect_stderr(_open(sys.stderr)):
             _reconfigure_utf8()
             return _main(list(sys.argv[1:] if argv is None else argv))
-    except Exception:  # noqa: BLE001 - reporting the failure failed too
+    except (Exception, SystemExit):  # noqa: BLE001 - reporting the failure failed too
         return EXIT_INTERNAL
 
 
