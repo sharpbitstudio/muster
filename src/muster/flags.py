@@ -40,8 +40,8 @@ KINDS = {
 
 @dataclass(frozen=True)
 class Flag:
-    kind: str  # one of KINDS
-    severity: str  # that of the kind in KINDS
+    kind: str
+    severity: str
     section: str  # the name of the section that made it
     path: str | None  # a repository-relative POSIX path, or None for a flag about no file
     subject: tuple[str, ...]  # the parts of what changed, a compound subject in several parts

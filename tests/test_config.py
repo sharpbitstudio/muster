@@ -36,7 +36,7 @@ from muster.config import (
 
 DRIVE = "C" + ":"
 
-# (value of tool.version, whether it is accepted); public, since every reader of a pin must agree on these rows.
+# Public, since every reader of a pin must agree on these rows.
 TOOL_VERSION_ROWS = (
     ("0.1.0", True),
     ("10.20.30", True),

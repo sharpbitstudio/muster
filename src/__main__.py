@@ -2,10 +2,10 @@
 
 The version check comes before any import that needs Python 3.11, so this file must stay valid
 syntax for older versions (3.8 and newer). When the command line cannot run, this file still keeps
-its contract: the JSON envelope goes to --json-out, unless that would replace a file that is no
-earlier envelope, and, with --format json, to stdout; text mode prints an error annotation, and for
-`check` then its final line, `muster: FAILED`. On an older Python the exit code is 2; when the
-command line cannot be imported (a broken install, say), it is 3 and the traceback goes to stderr.
+its contract: the JSON envelope goes to --json-out, when write_json_out() allows it, and, with
+--format json, to stdout; text mode prints an error annotation, and for `check` then its final line,
+`muster: FAILED`. On an older Python the exit code is 2; when the command line cannot be imported (a
+broken install, say), it is 3 and the traceback goes to stderr.
 """
 
 import json
@@ -16,7 +16,7 @@ import sys
 import traceback
 
 MINIMUM = (3, 11)
-JSON_OUT_LIMIT = 16 * 1024 * 1024  # bytes: a larger file is taken for no envelope
+JSON_OUT_LIMIT = 16 * 1024 * 1024
 # What argparse takes as a negative number, and so as a value rather than an option (with .match()):
 # from Python 3.14 any word that starts with -, an optional . and a digit; before, only a whole
 # integer or decimal such as -1 or -.5.
@@ -46,7 +46,6 @@ def _is_value(arg):
 
 
 def _scan_values(words, option):
-    """The value of each `option VALUE` or `option=VALUE`, as argparse would take it, or None."""
     values = []
     for i, arg in enumerate(words):
         if arg == option:
@@ -64,7 +63,6 @@ def _scan_option(words, option):
 
 
 def _command_index(words):
-    """Where the first positional argument after the global options and their values is, or None."""
     skip = False
     for i, arg in enumerate(words):
         if skip:
@@ -77,22 +75,32 @@ def _command_index(words):
 
 
 def _scan_command(words):
-    """The command named in words, when it is a known one."""
     index = _command_index(words)
     return words[index] if index is not None and words[index] in COMMANDS else None
 
 
 def _scan_inputs(words):
-    """The profile and the file of each --baseline named in words, as (label, path)."""
     before = words[: _command_index(words)]
     profile = os.path.join(_scan_option(before, "--repo") or "", _scan_option(before, "--config") or "muster.toml")
     names = [name for name in _scan_values(words, "--baseline") if name and not re.match(r"[0-9]+\Z", name)]
     return [("the profile", profile)] + [("the file of --baseline", name) for name in names]
 
 
-def json_out_problem(path, inputs, limit):
-    """Why an envelope may not be written to `path`, or None. Allowed are a new file, an empty one and
-    an earlier envelope of at most `limit` bytes, but none of `inputs`, (label, path) pairs."""
+def _is_envelope(raw):
+    try:
+        document = json.loads(raw.decode("utf-8"))
+    except (ValueError, RecursionError):
+        return False
+    if not isinstance(document, dict) or type(document.get("schema_version")) is not int:  # a bool is no version
+        return False
+    tool = document.get("tool")
+    return isinstance(tool, dict) and tool.get("name") in ("muster", "muster-bootstrap")
+
+
+def write_json_out(path, inputs, limit, text):
+    """Write `text` to `path` and return None, or return why not. It replaces only an empty file or an
+    earlier envelope of at most `limit` bytes, and none of `inputs`, (label, path) pairs."""
+    mode = "w"
     try:
         for label, other in inputs:
             if os.path.exists(path) and os.path.exists(other):
@@ -104,26 +112,25 @@ def json_out_problem(path, inputs, limit):
         try:
             info = os.lstat(path)
         except FileNotFoundError:
-            return None
-        if not stat.S_ISREG(info.st_mode):
-            return "it is not a regular file"
-        if info.st_size == 0:
-            return None
-        if info.st_size > limit:
-            return "it is larger than %d bytes" % limit
-        with open(path, "rb") as handle:
-            raw = handle.read()
+            mode = "x"  # `missing/../name` can lead to a file once makedirs() has made the folder
+        else:
+            if not stat.S_ISREG(info.st_mode):
+                return "it is not a regular file"
+            if info.st_size > limit:
+                return "it is larger than %d bytes" % limit
+            if info.st_size > 0:
+                with open(path, "rb") as handle:
+                    raw = handle.read()
+                if not _is_envelope(raw):
+                    return "it holds no earlier envelope"
+        folder = os.path.dirname(path)
+        if folder:
+            os.makedirs(folder, exist_ok=True)
+        with open(path, mode, encoding="utf-8", newline="\n") as handle:
+            handle.write(text)
     except (OSError, ValueError) as exc:  # ValueError: a name that no file can have
         return getattr(exc, "strerror", None) or str(exc)
-    try:
-        document = json.loads(raw.decode("utf-8"))
-    except (ValueError, RecursionError):
-        document = None
-    if isinstance(document, dict) and type(document.get("schema_version")) is int:  # a bool is no version
-        tool = document.get("tool")
-        if isinstance(tool, dict) and tool.get("name") in ("muster", "muster-bootstrap"):
-            return None
-    return "it holds no earlier envelope"
+    return None
 
 
 def _print_error(message):
@@ -136,7 +143,7 @@ def report_error(argv, code, kind, message):
     words = argv[: argv.index("--")] if "--" in argv else argv
     try:
         from muster import __version__  # muster/__init__.py imports nothing
-    except Exception:  # noqa: BLE001 - the version is only for the envelope
+    except (Exception, SystemExit):  # noqa: BLE001 - the version is only for the envelope
         __version__ = None
     document = {
         "schema_version": 1,
@@ -153,16 +160,7 @@ def report_error(argv, code, kind, message):
     text = json.dumps(document, indent=2, ensure_ascii=True) + "\n"
     json_out = _scan_option(words, "--json-out")
     if json_out not in (None, "", "-"):
-        problem = json_out_problem(json_out, _scan_inputs(words), JSON_OUT_LIMIT)
-        if problem is None:
-            try:
-                folder = os.path.dirname(json_out)
-                if folder:
-                    os.makedirs(folder, exist_ok=True)
-                with open(json_out, "w", encoding="utf-8", newline="\n") as handle:
-                    handle.write(text)
-            except OSError as exc:
-                problem = exc.strerror or str(exc)
+        problem = write_json_out(json_out, _scan_inputs(words), JSON_OUT_LIMIT, text)
         if problem is not None:
             _print_error("cannot write --json-out %s: %s" % (json_out, problem))
     if _scan_option(words, "--format") == "json":
@@ -189,7 +187,7 @@ def run(argv):
         return refuse_old_python(argv, sys.version_info)
     try:
         from muster.cli import main  # only after the version check
-    except Exception as exc:  # noqa: BLE001 - a broken install still ends with an envelope and exit 3
+    except (Exception, SystemExit) as exc:  # noqa: BLE001 - a broken install still ends with an envelope and exit 3
         traceback.print_exc()
         return report_error(argv, 3, "internal", "%s: %s" % (type(exc).__name__, exc))
     return main(argv)

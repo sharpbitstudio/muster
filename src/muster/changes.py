@@ -55,7 +55,6 @@ from muster.zones import STANDARD_ZONE, ZONE_NAME, Names, classify, exemption_en
 if TYPE_CHECKING:
     from muster.policy import CheckedPolicy
 
-# Every kind of flag of this section, in the order of the flags.
 KINDS = (
     "critical-file-left-zone",
     "measurement-excluded",
@@ -695,7 +694,7 @@ def _publish(rep: Report, ref: str, commit: str | None, reason: str | None, item
         "info": counts["info"],
     }
     rep.md += _markdown(ref, commit, reason, items, counts)
-    if reason is not None:  # only info items then: one annotation of this section at most
+    if reason is not None:
         rep.annotate("warning", TITLE, f"policy changes not evaluated: {one_line(reason)}")
     elif counts["weakening"]:
         weakening = [kind for kind in KINDS if SEVERITY[kind] == "weakening" and kind in by_kind]

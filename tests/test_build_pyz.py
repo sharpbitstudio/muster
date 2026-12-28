@@ -1,5 +1,3 @@
-"""Tests of tools/build_pyz.py over synthetic source trees, and one build of the real src."""
-
 import contextlib
 import hashlib
 import importlib.util
@@ -36,8 +34,14 @@ def junction(target: Path, link: Path) -> None:
     __import__("_winapi").CreateJunction(str(target), str(link))  # Windows only; needs no privilege
 
 
+def symlink(target: Path, link: Path) -> None:
+    try:
+        os.symlink(target, link, target_is_directory=target.is_dir())
+    except OSError:
+        raise unittest.SkipTest("cannot create a symbolic link here") from None
+
+
 def failing(module, name: str, path: Path):
-    """`module.name` fails for the last argument `path`, and works for any other."""
     real = getattr(module, name)
 
     def call(*args):
@@ -122,16 +126,30 @@ class OutputTest(BuildCase):
                 self.assertEqual(len(list(out.parent.iterdir())), 2)
 
     def test_bad_arguments(self):
-        for argv in (("--bogus",), ("--out", ""), ("--out", "new/"), ("--out", "two\nlines")):
-            with self.subTest(argv=argv), self.assertRaises(SystemExit) as raised:
-                self.build(self.base, *argv)
-            self.assertEqual(raised.exception.code, 2)
+        root = self.tree("first")
+        names = ("", "new/", "two\nlines", ".", "..", "new/.", "new/..")
+        for argv in (("--bogus",), *(("--out", name) for name in names)):
+            with self.subTest(argv=argv), contextlib.chdir(self.base):
+                with self.assertRaises(SystemExit) as raised:
+                    self.build(root, *argv)
+                self.assertEqual((raised.exception.code, os.listdir()), (2, ["first"]))
+
+    def test_files_of_an_interrupted_build_survive(self):
+        root = self.tree("first")
+        others = {f"muster.pyz.{os.getpid()}.{kind}.tmp": kind.encode() for kind in ("archive", "checksum", "old")}
+        for name, content in others.items():
+            self.put(root / "dist" / name, content)
+        refused = failing(os, "replace", root / "dist/muster.pyz")
+        for code, context in ((0, contextlib.nullcontext()), (1, refused)):
+            with self.subTest(code=code), context:
+                self.assertEqual(self.build(root)[0], code)
+                found = {file.name: file.read_bytes() for file in (root / "dist").iterdir()}
+                self.assertEqual(found.keys() - others.keys(), {"muster.pyz", "muster.pyz.sha256"})
+                self.assertEqual({name: found.get(name) for name in others}, others)
 
 
 class RefusalTest(BuildCase):
     def refusals(self):
-        """Rows of the text the error has, and a change of the tree at a root, which may return a
-        context for the build."""
         away = self.base / "away"
         yield "src/app/notes.txt", lambda root: self.put(root / "src/app/notes.txt", b"text\n")
         yield "src/core.pyc", lambda root: self.put(root / "src/core.pyc", b"code")
@@ -140,8 +158,8 @@ class RefusalTest(BuildCase):
         yield "src/app/core.py", lambda root: self.put(root / "src/app/core.py", b"LIMIT = 3\r\n")
         yield "LICENSE", lambda root: self.put(root / "LICENSE", b"Free\r\n")
         yield "LICENSE", lambda root: (root / "LICENSE").unlink()
-        yield "src/linked.py", lambda root: os.symlink(away / "app.py", root / "src/linked.py")
-        yield "src/linked", lambda root: os.symlink(away, root / "src/linked", target_is_directory=True)
+        yield "src/linked.py", lambda root: symlink(away / "app.py", root / "src/linked.py")
+        yield "src/linked", lambda root: symlink(away, root / "src/linked")
         if sys.platform == "win32":
             yield "src/joined", lambda root: junction(away, root / "src/joined")
         yield "src/app", lambda root: failing(os, "listdir", root / "src/app")
@@ -156,11 +174,7 @@ class RefusalTest(BuildCase):
                 self.archive(root)
                 old = {file.name: file.read_bytes() for file in (root / "dist").iterdir()}
                 self.put(root / "src/app.py", b"CHANGED = True\n")
-                try:
-                    context = change(root) or contextlib.nullcontext()
-                except OSError:
-                    self.skipTest("no privilege for symbolic links")
-                with context:
+                with change(root) or contextlib.nullcontext():
                     code, stdout, stderr = self.build(root)
                 self.assertEqual((code, stdout, stderr.count("\n")), (1, "", 1), stderr)
                 self.assertIn(named, stderr)

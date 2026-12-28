@@ -545,7 +545,6 @@ jobs:
           overwrite: true # a re-run of one job replaces its own
           retention-days: 1
 
-  # The archive has the same bytes on every system and Python version.
   pyz:
     needs: test
     runs-on: ubuntu-latest
@@ -597,10 +596,8 @@ jobs:
           echo "$digest"
           echo "muster.pyz: \`$digest\`" >> "$GITHUB_STEP_SUMMARY"
 
-  # The one check the ruleset requires for the unit tests and the archive:
-  # its name stays the same when the matrix changes. It also reads the
-  # conclusion of each of these jobs, since a job cancelled before any
-  # runner took it leaves the result in needs at success.
+  # The ruleset requires this name. The conclusions are read as well, since
+  # a job cancelled before a runner took it leaves needs at success.
   tests:
     if: always()
     needs: [test, pyz]
