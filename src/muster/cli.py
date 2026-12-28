@@ -106,7 +106,9 @@ class _Parser(argparse.ArgumentParser):
     def error(self, message: str):  # argparse would print and exit 2; main() reports it instead
         raise UsageError(message, self.format_usage())
 
-    def exit(self, status: int = 0, message: str | None = None):  # argparse calls it only for --help
+    def exit(self, status: int = 0, message: str | None = None):
+        if status != 0:
+            raise RuntimeError(f"the argument parser exits with status {status}: {message}")
         raise _HelpPrinted
 
 
@@ -1031,8 +1033,7 @@ def _main(argv: list[str]) -> int:
     except (Exception, SystemExit) as exc:  # noqa: BLE001 - a bug still ends with an envelope and exit 3
         print_error(traceback.format_exc().removesuffix("\n"))
         _disarm_unchecked(inv)
-        reason = message_of(exc.code if isinstance(exc, SystemExit) else exc)
-        code, error = EXIT_INTERNAL, ("internal", f"{type(exc).__name__}: {reason}")
+        code, error = EXIT_INTERNAL, ("internal", f"{type(exc).__name__}: {message_of(exc)}")
     return _finish(inv, code, error, usage)
 
 

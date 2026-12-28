@@ -548,6 +548,7 @@ class IsolationTest(CheckCase):
             (RuntimeError("loc broke"), "RuntimeError: loc broke"),
             (SystemExit(0), "SystemExit: 0"),
             (SystemExit(2), "SystemExit: 2"),
+            (SystemExit(), "SystemExit: None"),
             (Unprintable(), "Unprintable: (no message: str() failed)"),
         )
         for error, text in rows:
@@ -557,7 +558,7 @@ class IsolationTest(CheckCase):
                 message = f"internal error: {text}"
                 self.assertEqual((run.code, run.last_line), (3, "muster: FAILED"), run.err)
                 self.assertEqual(run.env["error"], {"kind": "internal", "message": f"loc: {message}"})
-                self.assertIn(f"\n{type(error).__name__}: ", run.err.replace(f"{__name__}.", ""))
+                self.assertIn(f"\n{type(error).__name__}", run.err.replace(f"{__name__}.", ""))
                 self.assertEqual(run.verdicts, clean.verdicts | {"loc": "error"})
                 others = [[item for item in env["sections"] if item["name"] != "loc"] for env in (run.env, clean.env)]
                 self.assertEqual(*others)
@@ -942,7 +943,6 @@ class StdoutFailureTest(CheckCase):
         self.assertFalse([line for line in lines if line.startswith(("muster", "::error title=muster"))], run.out)
 
     def test_failure_of_another_command(self):
-        # outcome of the section, options, the exit code with a stdout that can be written
         rows = (("pass", (), 0), ("violation", ("--strict",), 1), ("fatal", (), 2), ("pass", ("--bogus",), 2))
         streams = ((ClosedPipe, "Broken pipe"), (FullDevice, "No space left on device"))
         for outcome, options, code in rows:

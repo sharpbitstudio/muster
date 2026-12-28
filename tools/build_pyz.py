@@ -9,8 +9,10 @@ import hashlib
 import io
 import os
 import posixpath
+import shutil
 import stat
 import sys
+import tempfile
 import zipfile
 from collections.abc import Iterator
 from pathlib import Path
@@ -41,7 +43,6 @@ def is_link(info: os.stat_result) -> bool:
 
 
 def collect(root: Path) -> dict[str, bytes]:
-    """The content of every entry of the archive, by entry name."""
     files: dict[str, bytes] = {}
     pending = [LICENSE, "src"]
     while pending:
@@ -87,16 +88,14 @@ def write(out: Path, data: bytes) -> str:
     checksum = out.with_name(out.name + ".sha256")
     if checksum.is_dir():
         raise BuildError(f"{checksum.as_posix()!a} is a folder")
-    new_out, new_checksum, old_checksum = (
-        out.with_name(f"{out.name}.{os.getpid()}.{kind}.tmp") for kind in ("archive", "checksum", "old")
-    )
     out.parent.mkdir(parents=True, exist_ok=True)
-    created = []
+    # Not mkdtemp(): on Windows its owner-only access stays on the files that move out of it.
+    folder = Path(tempfile.mktemp(prefix="build-pyz-", dir=out.parent))
+    folder.mkdir()
+    new_out, new_checksum, old_checksum = (folder / kind for kind in ("archive", "checksum", "old"))
     try:
-        for path, content in ((new_out, data), (new_checksum, f"{digest}  ".encode() + os.fsencode(out.name) + b"\n")):
-            with open(path, "xb") as handle:
-                created.append(path)
-                handle.write(content)
+        new_out.write_bytes(data)
+        new_checksum.write_bytes(f"{digest}  ".encode() + os.fsencode(out.name) + b"\n")
         if os.path.lexists(checksum):
             os.replace(checksum, old_checksum)
         try:
@@ -107,10 +106,10 @@ def write(out: Path, data: bytes) -> str:
             if os.path.lexists(old_checksum):
                 os.replace(old_checksum, checksum)
             raise
-        created.append(old_checksum)
+        old_checksum.unlink(missing_ok=True)
     finally:
-        for path in created:
-            path.unlink(missing_ok=True)
+        if not os.path.lexists(old_checksum):  # there only when it could not be put back
+            shutil.rmtree(folder)
     return digest
 
 
@@ -123,7 +122,7 @@ def build(root: Path, out: Path) -> str:
 
 
 def file_name(text: str) -> Path:
-    if not os.path.basename(text) or any(char < " " for char in text):
+    if os.path.basename(text) in ("", ".", "..") or any(char < " " for char in text):
         raise argparse.ArgumentTypeError("not a file name")
     return Path(text)
 

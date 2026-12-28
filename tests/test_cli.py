@@ -246,13 +246,10 @@ class OldPythonTest(unittest.TestCase):
 
 
 def earlier(name="muster", version=1) -> bytes:
-    """An envelope of an earlier run, as far as src/__main__.py looks at one."""
     return json.dumps({"schema_version": version, "tool": {"name": name}}).encode("ascii")
 
 
 class FallbackJsonOutTest(unittest.TestCase):
-    """The files src/__main__.py writes --json-out over."""
-
     LIMIT = 200_000
     MESSAGE = OldPythonTest.MESSAGE
 
@@ -266,7 +263,6 @@ class FallbackJsonOutTest(unittest.TestCase):
         return {path: path.read_bytes() if path.is_file() else None for path in Path().rglob("*")}
 
     def run_old(self, *argv: str) -> str:
-        """Run argv on an older Python; returns what it writes to stderr."""
         err = io.StringIO()
         with contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(err):
             self.assertEqual(self.entry["refuse_old_python"](list(argv), (3, 10)), 2)
@@ -283,7 +279,6 @@ class FallbackJsonOutTest(unittest.TestCase):
         real = json_text(envelope("loc", exit_code=0)).encode("ascii")
         full = earlier().ljust(self.LIMIT)
         rows = (
-            # name, --json-out, the bytes there before (None: no file), written
             ("a new file", "out.json", None, True),
             ("a new file in a new folder", "build/new/out.json", None, True),
             ("an empty file", "out.json", b"", True),
@@ -314,7 +309,6 @@ class FallbackJsonOutTest(unittest.TestCase):
     def test_never_over_the_profile_or_a_baseline(self):
         given = ("--repo", "repo", "--config=conf.toml", "check")
         rows = (
-            # name, --json-out, the words before it, written
             ("the default profile", "muster.toml", ("check",), False),
             ("the default profile of --repo", "repo/muster.toml", ("--repo=repo", "check"), False),
             ("the profile of --config", "./repo/conf.toml", given, False),
@@ -358,6 +352,25 @@ class FallbackJsonOutTest(unittest.TestCase):
             with self.subTest(json_out=json_out):
                 self.assert_refused(json_out, "loc")
                 self.assertTrue(os.path.islink(json_out))
+
+    def assert_refused_behind_a_missing_folder(self, name: str) -> None:
+        # On POSIX the name leads nowhere until the entry point has created the folder.
+        lines = self.run_old("loc", "--json-out", f"missing/../{name}").splitlines()
+        self.assertEqual(len(lines), 2, lines)
+        self.assertTrue(lines[0].startswith(f"muster: error: cannot write --json-out missing/../{name}: "), lines)
+
+    def test_file_behind_a_missing_folder(self):
+        Path("notes.txt").write_bytes(b"keep\n")
+        self.assert_refused_behind_a_missing_folder("notes.txt")
+        self.assertEqual(Path("notes.txt").read_bytes(), b"keep\n")
+
+    def test_dangling_link_behind_a_missing_folder(self):
+        try:
+            os.symlink("nowhere.json", "dangling.json")
+        except OSError:
+            self.skipTest("cannot create a symbolic link here")
+        self.assert_refused_behind_a_missing_folder("dangling.json")
+        self.assertEqual((os.readlink("dangling.json"), os.path.exists("nowhere.json")), ("nowhere.json", False))
 
     def test_path_that_cannot_be_read_or_resolved(self):
         Path("out.json").write_bytes(earlier())
@@ -412,6 +425,22 @@ class BrokenInstallTest(unittest.TestCase):
         expected = envelope("policy", exit_code=3, error=("internal", self.MESSAGE))
         self.assertEqual((code, json.loads(out)), (3, expected))
         self.assertEqual(json.loads((self.work / "out" / "env.json").read_bytes()), expected)
+
+    def test_system_exit_at_import(self):
+        entry = (REPO_ROOT / "src" / "__main__.py").read_bytes()
+        for broken, version in (("cli.py", "1.2.3"), ("__init__.py", None)):
+            with self.subTest(broken=broken), tempfile.TemporaryDirectory() as folder:
+                package = Path(folder, "muster")
+                package.mkdir()
+                Path(folder, "__main__.py").write_bytes(entry)
+                (package / "__init__.py").write_bytes(b'__version__ = "1.2.3"\n')
+                (package / broken).write_bytes(b"raise SystemExit(0)\n")
+                command = [sys.executable, "-I", "-B", folder, "policy", "--json-out", "out.json"]
+                proc = subprocess.run(command, capture_output=True, text=True)
+                expected = envelope("policy", exit_code=3, error=("internal", "SystemExit: 0"))
+                expected["tool"]["version"] = version
+                self.assertEqual((proc.returncode, json.loads(Path("out.json").read_bytes())), (3, expected))
+                self.assertIn("Traceback", proc.stderr)
 
 
 class UsageErrorTest(CliCase):
@@ -925,11 +954,19 @@ class InternalErrorTest(CliCase):
         self.assertIn("Traceback", err)
         self.assertTrue(err.endswith("muster version: error: RuntimeError: boom\n"), err)
 
-    def test_system_exit_is_a_bug_whatever_its_code(self):
-        for given in (0, None, 2, "stop"):
-            with self.subTest(code=given), mock.patch.object(cli, "run_version", side_effect=SystemExit(given)):
+    def test_exit_is_a_bug_whatever_its_code(self):
+        rows = [(SystemExit(given), f"SystemExit: {given}") for given in (0, 2, "stop")]
+        rows += [
+            (SystemExit(), "SystemExit: None"),
+            (
+                lambda args, inv: cli.build_parser().exit(4, "stop"),
+                "RuntimeError: the argument parser exits with status 4: stop",
+            ),
+        ]
+        for effect, message in rows:
+            with self.subTest(message), mock.patch.object(cli, "run_version", side_effect=effect):
                 code, _, err = self.run_main("version", "--json-out", "out.json")
-                expected = version_envelope(3, ("internal", f"SystemExit: {given}"))
+                expected = version_envelope(3, ("internal", message))
                 self.assertEqual((code, self.read_json(self.work / "out.json")), (3, expected))
                 self.assertIn("Traceback", err)
 
