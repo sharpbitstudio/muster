@@ -1,6 +1,3 @@
-"""End-to-end runs of muster as it ships, each in a child process: MUSTER_UNDER_TEST names the folder
-or the archive to run, relative to the root of this repository; by default it is `src`."""
-
 import json
 import os
 import subprocess

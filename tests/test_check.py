@@ -917,9 +917,6 @@ class FinalLineRoomTest(CheckCase):
 
 
 class StdoutFailureTest(CheckCase):
-    """A stdout that cannot be written fails every command with exit 3, and the summary and the
-    envelope still say so."""
-
     def assert_failed(self, run: Run, reason: str) -> None:
         message = f"cannot write stdout: {reason}"
         self.assertEqual(run.code, 3, run.err)

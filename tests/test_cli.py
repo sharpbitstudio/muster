@@ -372,13 +372,19 @@ class FallbackJsonOutTest(unittest.TestCase):
         self.assert_refused_behind_a_missing_folder("dangling.json")
         self.assertEqual((os.readlink("dangling.json"), os.path.exists("nowhere.json")), ("nowhere.json", False))
 
-    def test_path_that_cannot_be_read_or_resolved(self):
-        Path("out.json").write_bytes(earlier())
-        for owner, name in ((os, "lstat"), (os.path, "realpath")):
-            with self.subTest(name=name), mock.patch.object(owner, name, side_effect=PermissionError(13, "denied")):
-                err = self.run_old("loc", "--json-out", "out.json")
-            self.assertIn("muster: error: cannot write --json-out out.json: denied\n", err)
-            self.assertEqual(Path("out.json").read_bytes(), earlier())
+    def test_path_that_cannot_be_read_resolved_or_created(self):
+        json_out = Path("build/out.json")
+        json_out.parent.mkdir()
+        json_out.write_bytes(earlier())
+        denied = PermissionError(13, "denied")
+        rows = ((os, "lstat", denied), (os.path, "realpath", denied), (os, "makedirs", RecursionError("denied")))
+        for owner, name, error in rows:
+            with self.subTest(name=name):
+                with mock.patch.object(owner, name, side_effect=error):
+                    lines = self.run_old("loc", "--json-out", "build/out.json").splitlines()
+                refusal = "muster: error: cannot write --json-out build/out.json: denied"
+                self.assertEqual(lines, [refusal, f"muster: error: {self.MESSAGE}"])
+                self.assertEqual(json_out.read_bytes(), earlier())
 
     def test_message_is_one_line(self):
         name = "base\n::error::second"
@@ -428,16 +434,21 @@ class BrokenInstallTest(unittest.TestCase):
 
     def test_system_exit_at_import(self):
         entry = (REPO_ROOT / "src" / "__main__.py").read_bytes()
-        for broken, version in (("cli.py", "1.2.3"), ("__init__.py", None)):
-            with self.subTest(broken=broken), tempfile.TemporaryDirectory() as folder:
+        rows = (
+            ("cli.py", "raise SystemExit(0)", "SystemExit: 0", "1.2.3"),
+            ("cli.py", "raise SystemExit", "SystemExit: None", "1.2.3"),
+            ("__init__.py", "raise SystemExit(0)", "SystemExit: 0", None),
+        )
+        for broken, statement, message, version in rows:
+            with self.subTest(broken=broken, statement=statement), tempfile.TemporaryDirectory() as folder:
                 package = Path(folder, "muster")
                 package.mkdir()
                 Path(folder, "__main__.py").write_bytes(entry)
                 (package / "__init__.py").write_bytes(b'__version__ = "1.2.3"\n')
-                (package / broken).write_bytes(b"raise SystemExit(0)\n")
+                (package / broken).write_text(statement, encoding="ascii")
                 command = [sys.executable, "-I", "-B", folder, "policy", "--json-out", "out.json"]
                 proc = subprocess.run(command, capture_output=True, text=True)
-                expected = envelope("policy", exit_code=3, error=("internal", "SystemExit: 0"))
+                expected = envelope("policy", exit_code=3, error=("internal", message))
                 expected["tool"]["version"] = version
                 self.assertEqual((proc.returncode, json.loads(Path("out.json").read_bytes())), (3, expected))
                 self.assertIn("Traceback", proc.stderr)
