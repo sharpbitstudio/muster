@@ -9,10 +9,10 @@ import hashlib
 import io
 import os
 import posixpath
+import secrets
 import shutil
 import stat
 import sys
-import tempfile
 import zipfile
 from collections.abc import Iterator
 from pathlib import Path
@@ -90,7 +90,7 @@ def write(out: Path, data: bytes) -> str:
         raise BuildError(f"{checksum.as_posix()!a} is a folder")
     out.parent.mkdir(parents=True, exist_ok=True)
     # Not mkdtemp(): on Windows its owner-only access stays on the files that move out of it.
-    folder = Path(tempfile.mktemp(prefix="build-pyz-", dir=out.parent))
+    folder = out.parent / f"build-pyz-{secrets.token_hex(8)}"
     folder.mkdir()
     new_out, new_checksum, old_checksum = (folder / kind for kind in ("archive", "checksum", "old"))
     try:
@@ -106,10 +106,11 @@ def write(out: Path, data: bytes) -> str:
             if os.path.lexists(old_checksum):
                 os.replace(old_checksum, checksum)
             raise
-        old_checksum.unlink(missing_ok=True)
-    finally:
+    except BaseException:
         if not os.path.lexists(old_checksum):  # there only when it could not be put back
-            shutil.rmtree(folder)
+            shutil.rmtree(folder, ignore_errors=True)
+        raise
+    shutil.rmtree(folder, ignore_errors=True)
     return digest
 
 

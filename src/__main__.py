@@ -128,7 +128,7 @@ def write_json_out(path, inputs, limit, text):
             os.makedirs(folder, exist_ok=True)
         with open(path, mode, encoding="utf-8", newline="\n") as handle:
             handle.write(text)
-    except (OSError, ValueError) as exc:  # ValueError: a name that no file can have
+    except (OSError, RecursionError, ValueError) as exc:  # ValueError: a name that no file can have
         return getattr(exc, "strerror", None) or str(exc)
     return None
 
@@ -189,7 +189,8 @@ def run(argv):
         from muster.cli import main  # only after the version check
     except (Exception, SystemExit) as exc:  # noqa: BLE001 - a broken install still ends with an envelope and exit 3
         traceback.print_exc()
-        return report_error(argv, 3, "internal", "%s: %s" % (type(exc).__name__, exc))
+        detail = exc.code if isinstance(exc, SystemExit) else exc
+        return report_error(argv, 3, "internal", "%s: %s" % (type(exc).__name__, detail))
     return main(argv)
 
 

@@ -147,6 +147,19 @@ class OutputTest(BuildCase):
                 self.assertEqual(found.keys() - others.keys(), {"muster.pyz", "muster.pyz.sha256"})
                 self.assertEqual({name: found.get(name) for name in others}, others)
 
+    def test_cleanup_that_fails(self):
+        root = self.tree("first")
+        self.archive(root)
+        out = root / "dist/muster.pyz"
+        for name in ("unlink", "rmdir"):
+            with self.subTest(name=name):
+                self.put(root / "src/app.py", f"FAILING = '{name}'\n".encode())
+                with mock.patch.object(os, name, side_effect=PermissionError(13, "busy")):
+                    code, stdout, stderr = self.build(root)
+                digest = hashlib.sha256(out.read_bytes()).hexdigest()
+                self.assertEqual((code, stdout, stderr), (0, f"{digest}\n", ""))
+                self.assertEqual((root / "dist/muster.pyz.sha256").read_bytes(), f"{digest}  muster.pyz\n".encode())
+
 
 class RefusalTest(BuildCase):
     def refusals(self):
@@ -185,6 +198,14 @@ class RefusalTest(BuildCase):
         with failing(os, "replace", root / "dist/muster.pyz"):
             self.assertEqual(self.build(root)[0], 1)
         self.assertEqual(list((root / "dist").iterdir()), [])
+
+    def test_cleanup_that_fails_does_not_hide_the_error(self):
+        root = self.tree("first")
+        busy = mock.patch.object(os, "rmdir", side_effect=PermissionError(13, "busy"))
+        with failing(os, "replace", root / "dist/muster.pyz"), busy:
+            code, _, stderr = self.build(root)
+        self.assertEqual((code, stderr.count("\n")), (1, 1), stderr)
+        self.assertIn("refused", stderr)
 
 
 if __name__ == "__main__":

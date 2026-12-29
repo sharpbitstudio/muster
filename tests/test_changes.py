@@ -209,7 +209,6 @@ class ChangesCase(unittest.TestCase):
     def run_policy(
         self, *options: str, ref: str = "main", config: str | None = None, running: str | None = None
     ) -> Outcome:
-        """`running` stands in for the version of muster; by default it is the one the profile pins."""
         running = running or load_unchecked(self.repo, config or "muster.toml").get("tool.version", "1.2.0")
         json_out, summary = self.work / "out.json", self.work / "summary.md"
         json_out.unlink(missing_ok=True)
