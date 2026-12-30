@@ -16,7 +16,7 @@ muster reads test reports after a test run and checks them against a testing pol
 python -m unittest discover -s tests -t . -v
 ```
 
-The tests under `tests/` cover the tool in `src/muster/`, `bootstrap/muster.py`, `tools/hygiene.py` and `tools/build_pyz.py`; they import `muster` from `src/` without an install.
+The tests under `tests/` cover the tool in `src/muster/`, `bootstrap/muster.py`, `action.yml`, `action/main.py`, `tools/hygiene.py` and `tools/build_pyz.py`; they import `muster` from `src/` without an install.
 
 `tests/test_package.py` runs muster end to end in child processes. `MUSTER_UNDER_TEST` names what they run, a folder or an archive, relative to the repository root; the default is `src`. To test the archive as it is released, build it and set the variable:
 
@@ -33,13 +33,13 @@ Synthetic globs and relative paths also use folders whose names have more than o
 
 ## Own policy
 
-muster checks what it ships, every Python file under `src/` and `bootstrap/`, with its own profile, `muster.toml`, and the lists in `policy/`. The check fails for a new package or folder under `src/`, or a new file under `bootstrap/`, that no list covers: add it to `policy/critical.txt` or `policy/standard.txt` in the same change. A new module in `src/muster/` is standard, through `src/muster/*` in `policy/standard.txt`, unless it is added to a zone of `policy/critical.txt` by hand; that is done for code where a defect lets an invalid policy pass or breaks the contract with callers (the entry point, the bootstrap, exit codes, the profile schema, the JSON envelope). Check it before committing:
+muster checks what it ships, every Python file under `src/`, `bootstrap/` and `action/`, with its own profile, `muster.toml`, and the lists in `policy/`. The check fails for a new package or folder under `src/`, or a new file under `bootstrap/` or `action/`, that no list covers: add it to `policy/critical.txt` or `policy/standard.txt` in the same change. A new module in `src/muster/` is standard, through `src/muster/*` in `policy/standard.txt`, unless it is added to a zone of `policy/critical.txt` by hand; that is done for code where a defect lets an invalid policy pass or breaks the contract with callers (the entry point, the bootstrap, the GitHub Action, exit codes, the profile schema, the JSON envelope). Check it before committing:
 
 ```sh
 python -I src policy
 ```
 
-muster also counts its own lines of code with `loc`, over the Python files under `src/`, `bootstrap/` and `tests/`, with the language that the `[[language]]` table of `muster.toml` defines for them. A file it cannot count fails the check, so a new file type under one of them that the include globs take needs a language in `muster.toml`:
+muster also counts its own lines of code with `loc`, over the Python files under `src/`, `bootstrap/`, `action/` and `tests/`, with the language that the `[[language]]` table of `muster.toml` defines for them. A file it cannot count fails the check, so a new file type under one of them that the include globs take needs a language in `muster.toml`:
 
 ```sh
 python -I src loc --fail-on-error
@@ -55,6 +55,10 @@ python -I src check --base origin/main
 
 `bootstrap/muster.py` is the script that other repositories copy as their `tools/muster.py`: it gets the release that the profile pins, checks its SHA-256 on every run and runs it. It must stay Python 3.8 syntax, and its scan of the command line is one of three copies, with those in `src/muster/cli.py` and `src/__main__.py`, that `test_scanners_read_what_argparse_reads` in `tests/test_cli.py` keeps equal.
 
+## GitHub Action
+
+`action.yml` lets a workflow of another repository run muster with `uses:`: it finds a Python on the runner and starts `action/main.py`, which turns the inputs into a command line and runs `src/` of the same checkout. `action/main.py` must stay Python 3.8 syntax.
+
 ## Archive
 
 muster is released as one file, `muster.pyz`, pinned by its SHA-256. `python tools/build_pyz.py` writes it to `dist/`, with its digest in `muster.pyz.sha256`, and prints the digest. The same source gives the same bytes on every system and Python version, so the build takes nothing but names and content from the files. Under `src/` it accepts only regular `.py` files with ASCII names and LF line endings, and no links; anything else, `__pycache__` folders aside, fails the build.
@@ -65,7 +69,7 @@ CI runs four checks:
 
 - **gitleaks**, on every push and every pull request: over every fetched ref, every object and the working tree;
 - **hygiene**, `python tools/hygiene.py`, on every push and every pull request: over the tree and over the commits of the change; run it locally before committing, and with `--range origin/main..HEAD` before pushing;
-- **tests**, on every push and every pull request: the unit tests on Linux and Windows for each supported Python version from 3.11 on, and in the same jobs `python -I src policy`, `python -I src loc --fail-on-error` and `python -I src check --base origin/main` over muster's own profile, with the whole history checked out (`fetch-depth: 0`) for the merge base with `main`. Each of these jobs then builds the archive and runs `tests/test_package.py` over it, and the job `pyz` fails unless all ten combinations of system and Python version gave the same digest; its list of the combinations changes with the matrix. The job `tests` passes only when every combination and `pyz` passed;
+- **tests**, on every push and every pull request: the unit tests on Linux and Windows for each supported Python version from 3.11 on, and in the same jobs `python -I src policy`, `python -I src loc --fail-on-error` and `python -I src check --base origin/main` over muster's own profile, with the whole history checked out (`fetch-depth: 0`) for the merge base with `main`. Each of these jobs then builds the archive and runs `tests/test_package.py` over it, and the job `pyz` fails unless all ten combinations of system and Python version gave the same digest; its list of the combinations changes with the matrix. The job `smoke` runs the action of the checkout on Linux and Windows, with the Python of the runner, over a repository that `tests/smoke_repo.py` makes. The job `tests` passes only when every combination, `pyz` and `smoke` passed;
 - **identity**, on pushes to branches other than `main` and on pull requests from branches of this repository: every commit must carry the project's commit identity.
 
 ## Identity

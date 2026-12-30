@@ -1,8 +1,8 @@
-# muster's own profile: muster checks its own source tree and the bootstrap script with it.
+# muster's own profile: muster checks its own source tree, the bootstrap script and the GitHub Action with it.
 schema = 1
 
 [source]
-roots   = ["src", "bootstrap"]
+roots   = ["src", "bootstrap", "action"]
 tests   = ["tests"]
 include = ["**/*.py"]
 

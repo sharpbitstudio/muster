@@ -4,7 +4,8 @@
 # Zone 1: the policy rules: zone grammar, line splitting, classification, exemptions and mutation targets.
 src/muster/{zones,globs,paths,policy,gitio,changes}.py
 
-# Zone 2: the contract with the callers: entry point, bootstrap, exit codes, the profile schema and the JSON envelope.
+# Zone 2: the contract with the callers: entry point, bootstrap, GitHub Action, exit codes, the profile schema and the JSON envelope.
 src/muster/{cli,config,report,flags,check}.py
 src/__main__.py
 bootstrap/muster.py
+action/main.py
