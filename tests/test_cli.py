@@ -171,7 +171,7 @@ class EntryPointTest(unittest.TestCase):
                     self.assertEqual(set(scanner["COMMANDS"]), commands)
 
     def test_files_that_an_older_python_reads_are_python_3_8_syntax(self):
-        for file in (ENTRY_POINT, BOOTSTRAP):
+        for file in (ENTRY_POINT, BOOTSTRAP, REPO_ROOT / "action" / "main.py"):
             with self.subTest(file=file.name):
                 ast.parse(file.read_text(encoding="ascii"), filename=file.name, feature_version=(3, 8))
 

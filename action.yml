@@ -1,0 +1,63 @@
+name: muster
+description: Check test reports against the testing policy of the repository
+
+inputs:
+  command:
+    description: The command to run - check, policy, coverage, duration, loc, tests, mutation or version
+    default: check
+  base:
+    description: The ref to compare with, such as origin/main; the checkout needs the history down to the merge base
+  skip:
+    description: For check, the sections to leave out, separated by commas
+  only:
+    description: For check, the only sections to run, separated by commas
+  strict:
+    description: true makes every violation fail the step, a list such as policy,coverage only those in these sections
+  fail-on-error:
+    description: true makes a report that is missing or cannot be read fail the step
+  baseline:
+    description: For check and tests, the JSON result of an earlier run or a number of tests to compare with
+  snapshot:
+    description: For policy, true writes the snapshot that the freshness checks need; do it right before the tests
+  config:
+    description: The profile, relative to the root of the repository; muster.toml when empty
+  working-directory:
+    description: The folder to run in, relative to the workspace; it must be inside the repository to check
+  json-out:
+    description: The file for the JSON result, relative to the working directory
+
+runs:
+  using: composite
+  steps:
+    - shell: bash
+      env:
+        INPUT_COMMAND: ${{ inputs.command }}
+        INPUT_BASE: ${{ inputs.base }}
+        INPUT_SKIP: ${{ inputs.skip }}
+        INPUT_ONLY: ${{ inputs.only }}
+        INPUT_STRICT: ${{ inputs.strict }}
+        INPUT_FAIL_ON_ERROR: ${{ inputs.fail-on-error }}
+        INPUT_BASELINE: ${{ inputs.baseline }}
+        INPUT_SNAPSHOT: ${{ inputs.snapshot }}
+        INPUT_CONFIG: ${{ inputs.config }}
+        INPUT_WORKING_DIRECTORY: ${{ inputs.working-directory }}
+        INPUT_JSON_OUT: ${{ inputs.json-out }}
+      run: |
+        candidates="python3 python"
+        if [ "$RUNNER_OS" = Windows ]; then
+          candidates="python python3"
+        fi
+        python=""
+        for candidate in $candidates; do
+          # The answer counts, not the exit code: python3 on Windows can be a stub that only prints a hint.
+          answer="$("$candidate" -I -c 'import sys; print(sys.version_info >= (3, 11))' 2>/dev/null)" || continue
+          case "$answer" in
+            True*) python="$candidate"; break ;;
+            False*) python="${python:-$candidate}" ;;
+          esac
+        done
+        if [ -z "$python" ]; then
+          echo "::error title=muster::no Python found on this runner; muster needs Python 3.11 or newer"
+          exit 2
+        fi
+        "$python" -I -B "$GITHUB_ACTION_PATH/action/main.py"

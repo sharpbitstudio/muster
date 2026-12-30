@@ -596,25 +596,104 @@ jobs:
           echo "$digest"
           echo "muster.pyz: \`$digest\`" >> "$GITHUB_STEP_SUMMARY"
 
+  # The action as another repository uses it, with the Python that the runner has.
+  smoke:
+    name: smoke (${{ matrix.os }})
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 10
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: ubuntu-latest
+            python: python3
+          - os: windows-latest
+            python: python
+    defaults:
+      run:
+        shell: bash
+    env:
+      PYTHON: ${{ matrix.python }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Make the repository
+        run: '"$PYTHON" -m tests.smoke_repo make build/smoke'
+
+      - name: Snapshot
+        uses: ./
+        with:
+          command: policy
+          snapshot: true
+          working-directory: build/smoke
+
+      - name: Make the reports
+        run: '"$PYTHON" -m tests.smoke_repo reports build/smoke'
+
+      - name: A change that passes
+        id: clean
+        uses: ./
+        with:
+          base: main
+          working-directory: build/smoke
+          json-out: build/clean.json
+
+      - name: Verify the change that passes
+        env:
+          OUTCOME: ${{ steps.clean.outcome }}
+        run: '"$PYTHON" -m tests.smoke_repo verify clean build/smoke/build/clean.json "$OUTCOME"'
+
+      - name: A base that does not exist
+        id: no-base
+        continue-on-error: true
+        uses: ./
+        with:
+          base: no-such-ref
+          strict: true
+          working-directory: build/smoke
+          json-out: build/no-base.json
+
+      - name: Verify the base that does not exist
+        env:
+          OUTCOME: ${{ steps.no-base.outcome }}
+        run: '"$PYTHON" -m tests.smoke_repo verify no-base build/smoke/build/no-base.json "$OUTCOME"'
+
+      - name: An input with a wrong value
+        id: bad-input
+        continue-on-error: true
+        uses: ./
+        with:
+          snapshot: maybe
+          working-directory: build/smoke
+          json-out: build/bad-input.json
+
+      - name: Verify the input with a wrong value
+        env:
+          OUTCOME: ${{ steps.bad-input.outcome }}
+        run: '"$PYTHON" -m tests.smoke_repo verify bad-input build/smoke/build/bad-input.json "$OUTCOME"'
+
   # The ruleset requires this name. The conclusions are read as well, since
   # a job cancelled before a runner took it leaves needs at success.
   tests:
     if: always()
-    needs: [test, pyz]
+    needs: [test, pyz, smoke]
     runs-on: ubuntu-latest
     timeout-minutes: 5
     permissions:
       actions: read
     steps:
-      - name: Every test job and pyz passed
+      - name: Every test job, pyz and every smoke job passed
         env:
           TEST_RESULT: ${{ needs.test.result }}
           PYZ_RESULT: ${{ needs.pyz.result }}
+          SMOKE_RESULT: ${{ needs.smoke.result }}
           GH_TOKEN: ${{ github.token }}
         run: |
           set -eu
-          if [ "$TEST_RESULT" != success ] || [ "$PYZ_RESULT" != success ]; then
-            echo "::error::test jobs: $TEST_RESULT, pyz: $PYZ_RESULT"
+          if [ "$TEST_RESULT" != success ] || [ "$PYZ_RESULT" != success ] || [ "$SMOKE_RESULT" != success ]; then
+            echo "::error::test jobs: $TEST_RESULT, pyz: $PYZ_RESULT, smoke jobs: $SMOKE_RESULT"
             exit 1
           fi
           # The latest attempt of each job, so a re-run of the failed jobs
@@ -624,7 +703,7 @@ jobs:
           # shell drops empty lines at the end of the output.
           conclusions="$(gh api --paginate \
             "repos/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID/jobs?filter=latest&per_page=100" \
-            --jq '.jobs[] | select(.name | startswith("test (") or . == "pyz") | (.conclusion // "none")')"
+            --jq '.jobs[] | select(.name | startswith("test (") or startswith("smoke (") or . == "pyz") | (.conclusion // "none")')"
           total=0
           passed=0
           if [ -n "$conclusions" ]; then
@@ -636,7 +715,7 @@ jobs:
             done <<< "$conclusions"
           fi
           if [ "$total" -eq 0 ] || [ "$passed" -ne "$total" ]; then
-            echo "::error::test jobs and pyz: $passed of $total succeeded"
+            echo "::error::test jobs, pyz and smoke jobs: $passed of $total succeeded"
             exit 1
           fi
 
