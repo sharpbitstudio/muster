@@ -1005,8 +1005,8 @@ def _write_json_out(inv: Invocation, text: str) -> str | None:
         return None
     try:
         write_json(Path(inv.json_out), text)
-    except OSError as exc:
-        return f"cannot write --json-out {inv.json_out}: {exc.strerror or exc}"
+    except (OSError, RecursionError) as exc:
+        return f"cannot write --json-out {inv.json_out}: {getattr(exc, 'strerror', None) or exc}"
     return None
 
 

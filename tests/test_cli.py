@@ -1167,12 +1167,13 @@ class OutputCollisionTest(CliCase):
                 self.assertEqual(os.listdir(self.work), [])
 
     def test_json_out_that_fails_at_the_end(self):
-        with mock.patch.object(cli, "write_json", side_effect=PermissionError(13, "Permission denied")):
-            code, out, err = self.run_main("version", "--json-out", "out.json")
-        self.assertEqual(code, 2)
-        self.assertEqual(out, f"muster {__version__}\n::error title=muster version::"
-                         "cannot write --json-out out.json: Permission denied\n")
-        self.assertIn("muster version: error: cannot write --json-out out.json: Permission denied", err)
+        for error in (PermissionError(13, "denied"), RecursionError("denied")):  # mkdir() recurses per folder
+            with self.subTest(error=error), mock.patch.object(cli, "write_json", side_effect=error):
+                code, out, err = self.run_main("version", "--json-out", "out.json")
+                self.assertEqual(code, 2)
+                self.assertEqual(out, f"muster {__version__}\n::error title=muster version::"
+                                 "cannot write --json-out out.json: denied\n")
+                self.assertIn("muster version: error: cannot write --json-out out.json: denied", err)
 
     def test_unwritable_json_out(self):
         (self.work / "taken").mkdir()
