@@ -25,6 +25,8 @@ from muster import __version__, cli
 from muster.report import FatalError, envelope, json_text, one_line
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
+ENTRY_POINT = REPO_ROOT / "src" / "__main__.py"
+BOOTSTRAP = REPO_ROOT / "bootstrap" / "muster.py"
 IDENTITY = (
     "-c", "user.name=Test",
     "-c", "user.email=test@users.noreply.github.com",
@@ -54,6 +56,15 @@ def option_strings(parser: argparse.ArgumentParser) -> tuple[set[str], set[str]]
             for command in action.choices.values():
                 every |= option_strings(command)[0]
     return every, values
+
+
+def scanners() -> dict[str, dict]:
+    """The globals of the three files that scan argv on their own."""
+    return {
+        "cli": vars(cli),
+        "entry point": runpy.run_path(str(ENTRY_POINT), run_name="entry_point"),
+        "bootstrap": runpy.run_path(str(BOOTSTRAP), run_name="bootstrap"),
+    }
 
 
 class CliCase(unittest.TestCase):
@@ -145,25 +156,24 @@ class EntryPointTest(unittest.TestCase):
         self.assertEqual(proc.returncode, 2)
         self.assertIn(b"invalid choice", proc.stderr)
 
-    def entry_point(self) -> dict:
-        return runpy.run_path(str(REPO_ROOT / "src" / "__main__.py"), run_name="entry_point")
-
-    def test_scanners_know_the_options_of_the_parser(self):
-        every, global_values = option_strings(cli.build_parser())
-        entry = self.entry_point()
-        self.assertEqual((set(cli.OPTIONS), set(entry["OPTIONS"])), (every, every))
-        self.assertEqual((set(cli.GLOBAL_OPTIONS), set(entry["GLOBAL_OPTIONS"])), (global_values, global_values))
-
-    def test_entry_point_knows_the_commands(self):
+    def test_scanners_know_the_options_and_commands_of_the_parser(self):
+        parser = cli.build_parser()
+        every, global_values = option_strings(parser)
         commands = {"version", *cli.ANALYSES, "check"}
-        self.assertEqual(set(self.entry_point()["COMMANDS"]), commands)
-        sub = next(action for action in cli.build_parser()._actions if isinstance(action, argparse._SubParsersAction))
+        sub = next(action for action in parser._actions if isinstance(action, argparse._SubParsersAction))
         self.assertEqual(set(sub.choices), commands)
-        self.assertEqual({word for word in commands if cli._scan_command([word])}, commands)
+        for name, scanner in scanners().items():
+            with self.subTest(scanner=name):
+                self.assertEqual(set(scanner["OPTIONS"]), every)
+                self.assertEqual(set(scanner["GLOBAL_OPTIONS"]), global_values)
+                self.assertEqual({word for word in commands if scanner["_scan_command"]([word])}, commands)
+                if name != "cli":
+                    self.assertEqual(set(scanner["COMMANDS"]), commands)
 
-    def test_entry_point_is_python_3_8_syntax(self):
-        source = (REPO_ROOT / "src" / "__main__.py").read_text(encoding="ascii")
-        ast.parse(source, filename="__main__.py", feature_version=(3, 8))
+    def test_files_that_an_older_python_reads_are_python_3_8_syntax(self):
+        for file in (ENTRY_POINT, BOOTSTRAP):
+            with self.subTest(file=file.name):
+                ast.parse(file.read_text(encoding="ascii"), filename=file.name, feature_version=(3, 8))
 
 
 class OldPythonTest(unittest.TestCase):
@@ -183,7 +193,7 @@ class OldPythonTest(unittest.TestCase):
             contextlib.redirect_stderr(err),
             self.assertRaises(SystemExit) as caught,
         ):
-            runpy.run_path(str(REPO_ROOT / "src" / "__main__.py"), run_name="__main__")
+            runpy.run_path(str(ENTRY_POINT), run_name="__main__")
         return caught.exception.code, out.getvalue(), err.getvalue()
 
     MESSAGE = "Python 3.11 or newer is needed, this is 3.10"
@@ -252,20 +262,25 @@ def earlier(name="muster", version=1) -> bytes:
 class FallbackJsonOutTest(unittest.TestCase):
     LIMIT = 200_000
     MESSAGE = OldPythonTest.MESSAGE
+    SCRIPT = ENTRY_POINT
+    TOOL, KIND = {"name": "muster", "version": __version__}, "usage"
 
     def setUp(self):
-        self.entry = runpy.run_path(str(REPO_ROOT / "src" / "__main__.py"), run_name="entry_point")
-        module = self.entry["report_error"].__globals__
+        self.entry = runpy.run_path(str(self.SCRIPT), run_name="entry_point")
+        module = self.entry["_is_envelope"].__globals__
         self.enterContext(mock.patch.dict(module, {"JSON_OUT_LIMIT": self.LIMIT}))
         self.enterContext(contextlib.chdir(self.enterContext(tempfile.TemporaryDirectory())))
 
     def tree(self) -> dict:
         return {path: path.read_bytes() if path.is_file() else None for path in Path().rglob("*")}
 
+    def refuse(self, argv: list[str]) -> int:
+        return self.entry["refuse_old_python"](argv, (3, 10))
+
     def run_old(self, *argv: str) -> str:
         err = io.StringIO()
         with contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(err):
-            self.assertEqual(self.entry["refuse_old_python"](list(argv), (3, 10)), 2)
+            self.assertEqual(self.refuse(list(argv)), 2)
         return err.getvalue()
 
     def assert_refused(self, json_out: str, *argv: str) -> None:
@@ -303,8 +318,8 @@ class FallbackJsonOutTest(unittest.TestCase):
                     self.assert_refused(json_out, "loc")
                     continue
                 self.assertEqual(self.run_old("loc", "--json-out", json_out), f"muster: error: {self.MESSAGE}\n")
-                document = json.loads(Path(json_out).read_bytes())
-                self.assertEqual(document, envelope("loc", exit_code=2, error=("usage", self.MESSAGE)))
+                expected = {**envelope("loc", exit_code=2, error=(self.KIND, self.MESSAGE)), "tool": self.TOOL}
+                self.assertEqual(json.loads(Path(json_out).read_bytes()), expected)
 
     def test_never_over_the_profile_or_a_baseline(self):
         given = ("--repo", "repo", "--config=conf.toml", "check")
@@ -393,6 +408,21 @@ class FallbackJsonOutTest(unittest.TestCase):
         self.assertTrue(lines[0].startswith("muster: error: cannot write --json-out base ::error::second: "), lines)
 
 
+class BootstrapJsonOutTest(FallbackJsonOutTest):
+    SCRIPT = BOOTSTRAP
+    TOOL, KIND = {"name": "muster-bootstrap", "version": "1"}, "bootstrap"
+
+    def setUp(self):
+        super().setUp()
+        folder = os.path.realpath(".")
+        git = {"GIT_CONFIG_GLOBAL": os.devnull, "GIT_CONFIG_NOSYSTEM": "1", "GIT_CEILING_DIRECTORIES": folder}
+        self.enterContext(mock.patch.dict(os.environ, git))
+
+    def refuse(self, argv: list[str]) -> int:
+        with mock.patch.object(sys, "version_info", (3, 10, 4, "final", 0)):
+            return self.entry["main"](argv)
+
+
 class BrokenInstallTest(unittest.TestCase):
     """src/__main__.py when the command line cannot be imported."""
 
@@ -411,7 +441,7 @@ class BrokenInstallTest(unittest.TestCase):
             contextlib.redirect_stderr(err),
             self.assertRaises(SystemExit) as caught,
         ):
-            runpy.run_path(str(REPO_ROOT / "src" / "__main__.py"), run_name="__main__")
+            runpy.run_path(str(ENTRY_POINT), run_name="__main__")
         return caught.exception.code, out.getvalue(), err.getvalue()
 
     def test_text_mode(self):
@@ -433,7 +463,7 @@ class BrokenInstallTest(unittest.TestCase):
         self.assertEqual(json.loads((self.work / "out" / "env.json").read_bytes()), expected)
 
     def test_system_exit_at_import(self):
-        entry = (REPO_ROOT / "src" / "__main__.py").read_bytes()
+        entry = ENTRY_POINT.read_bytes()
         rows = (
             ("cli.py", "raise SystemExit(0)", "SystemExit: 0", "1.2.3"),
             ("cli.py", "raise SystemExit", "SystemExit: None", "1.2.3"),
@@ -562,7 +592,7 @@ class ArgumentScanTest(CliCase):
 
     def test_value_rule_follows_the_running_argparse(self):
         words = ("-1", "-1.5", "-.5", "-1e5", "-1_000", "-1-baseline.json", "-.5x", "-x", "-", "--json-out", "-1 x")
-        entry = runpy.run_path(str(REPO_ROOT / "src" / "__main__.py"), run_name="entry_point")
+        rules = {name: scanner["_is_value"] for name, scanner in scanners().items()}
         for word in words:
             with self.subTest(word=word):
                 parser = argparse.ArgumentParser(exit_on_error=False)
@@ -571,8 +601,46 @@ class ArgumentScanTest(CliCase):
                     taken = parser.parse_known_args(["--json-out", word])[0].json_out == word
                 except argparse.ArgumentError:  # the word is an option: --json-out has no value
                     taken = False
-                self.assertEqual(cli._is_value(word), taken)
-                self.assertEqual(entry["_is_value"](word), taken)  # the fallback of src/__main__.py too
+                self.assertEqual({name: rule(word) for name, rule in rules.items()}, dict.fromkeys(rules, taken))
+
+    def argument_rows(self):
+        """(argv, whether the parser takes it)"""
+        for option in ("--repo", "--config", "--json-out", "--baseline"):
+            is_global = option in cli.GLOBAL_OPTIONS
+            for value in ("out.x", "two words", "-1", "-x y"):
+                for given in ([option, value], [f"{option}={value}"]):
+                    for words in (given, [option, "first", *given], [*given, f"{option}=last"]):
+                        yield [*words, "check"], is_global
+                        yield ["check", *words], not is_global
+                    yield ["check", "--", *given], False
+                    yield [option, "first", "check", "--", *given], False
+            yield ["check", option], False
+            yield [option, "check"], False
+            yield [option, "--config=c.toml", "check"], False
+        yield ["--repo", "a", "--config=b", "check", "--json-out=c", "--baseline", "d", "--strict"], True
+
+    def test_scanners_read_what_argparse_reads(self):
+        def scan(scanner, argv):
+            words = argv[: argv.index("--")] if "--" in argv else argv
+            before = words[: scanner["_command_index"](words)]
+            places = {"repo": before, "config": before, "json_out": words, "baseline": words}
+            found = {name: scanner["_scan_option"](places[name], "--" + name.replace("_", "-")) for name in places}
+            return {**found, "command": scanner["_scan_command"](words)}
+
+        files = scanners().values()
+        for argv, accepted in self.argument_rows():
+            with self.subTest(argv=argv):
+                found = [scan(scanner, argv) for scanner in files]
+                self.assertEqual(found, found[:1] * 3)
+                try:
+                    args = cli.build_parser().parse_args(argv)
+                except cli.UsageError:
+                    args = None
+                self.assertEqual(args is not None, accepted)
+                if args is not None:
+                    given = {name: getattr(args, name) for name in found[0]}
+                    found[0]["config"] = found[0]["config"] or cli.DEFAULT_CONFIG
+                    self.assertEqual(found[0], given)
 
     def test_nothing_after_the_option_terminator_counts(self):
         code, out, _ = self.run_main("version", "--", "--json-out=ignored.json", "--format=json")
