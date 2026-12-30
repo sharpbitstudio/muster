@@ -1,4 +1,4 @@
-# Standard packages of muster, relative to src: every other module of the muster package.
-muster/*
-muster/adapters/*
-muster/lang/*
+# Standard packages of muster, relative to the repository root: every other module of the muster package.
+src/muster/*
+src/muster/adapters/*
+src/muster/lang/*

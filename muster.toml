@@ -1,13 +1,13 @@
-# muster's own profile: muster checks its own source tree with it.
+# muster's own profile: muster checks its own source tree and the bootstrap script with it.
 schema = 1
 
 [source]
-roots   = ["src"]
+roots   = ["src", "bootstrap"]
 tests   = ["tests"]
 include = ["**/*.py"]
 
 [zones]
-base     = "src"
+base     = ""
 critical = "policy/critical.txt"
 standard = "policy/standard.txt"
 
