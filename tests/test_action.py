@@ -173,6 +173,7 @@ class EndTest(ActionCase):
             Path("summary.md").unlink(missing_ok=True)
             command = [sys.executable, "-I", "-B", str(SCRIPT)]
             proc = subprocess.run(command, env={**os.environ, **environ}, capture_output=True)
+            self.err = proc.stderr
             return "failure" if proc.returncode else "success"
 
         smoke_repo.make("repo")
@@ -182,7 +183,7 @@ class EndTest(ActionCase):
         cases = {
             "clean": {"base": "main"},
             "no-base": {"base": "no-such-ref", "strict": "true"},
-            "bad-input": {"snapshot": "maybe"},
+            "bad-input": {"snapshot": "caf" + chr(0xE9)},
         }
         outcomes = {}
         for case, inputs in cases.items():
@@ -191,6 +192,8 @@ class EndTest(ActionCase):
                 smoke_repo.verify(case, f"repo/build/{case}.json", outcomes[case])
                 if case == "clean":
                     self.assertTrue(Path("summary.md").read_text(encoding="utf-8").endswith("\nmuster: PASSED\n"))
+                if case == "bad-input":
+                    self.assertIn(inputs["snapshot"], self.err.decode("utf-8"))
         for case, other in (("clean", "no-base"), ("no-base", "bad-input"), ("bad-input", "clean")):
             with self.subTest(case=case, other=other), self.assertRaises(SystemExit):
                 smoke_repo.verify(case, f"repo/build/{other}.json", outcomes[case])

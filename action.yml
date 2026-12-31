@@ -14,7 +14,7 @@ inputs:
   strict:
     description: true makes every violation fail the step, a list such as policy,coverage only those in these sections
   fail-on-error:
-    description: true makes a report that is missing or cannot be read fail the step
+    description: true makes an input error, such as a report that cannot be read, fail the step; for coverage and tests a missing report is not one
   baseline:
     description: For check and tests, the JSON result of an earlier run or a number of tests to compare with
   snapshot:
@@ -49,7 +49,7 @@ runs:
         fi
         python=""
         for candidate in $candidates; do
-          # The answer counts, not the exit code: python3 on Windows can be a stub that only prints a hint.
+          # Exit code 0 is not enough: python3 on Windows can be a stub that only prints a hint.
           answer="$("$candidate" -I -c 'import sys; print(sys.version_info >= (3, 11))' 2>/dev/null)" || continue
           case "$answer" in
             True*) python="$candidate"; break ;;

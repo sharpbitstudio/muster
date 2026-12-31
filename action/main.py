@@ -54,8 +54,9 @@ def build_argv(values):
 
 def fail(argv, code, kind, message):
     sys.path.insert(0, SRC)  # report_error() imports the version
-    with contextlib.suppress(Exception):
-        sys.stdout.reconfigure(encoding="utf-8", errors="replace")
+    for stream in (sys.stdout, sys.stderr):
+        with contextlib.suppress(Exception):
+            stream.reconfigure(encoding="utf-8", errors="replace")
     entry_point = runpy.run_path(os.path.join(SRC, "__main__.py"), run_name="entry_point")
     return entry_point["report_error"](argv, code, kind, message)
 

@@ -401,8 +401,9 @@ def _write_zones(target: Path, text: str) -> None:
     try:
         target.parent.mkdir(parents=True, exist_ok=True)
         target.write_bytes(text.encode("utf-8"))
-    except OSError as exc:
-        raise FatalError(f"cannot write --zones-out {target}: {exc.strerror or exc}") from None
+    except (OSError, RecursionError) as exc:
+        reason = getattr(exc, "strerror", None) or exc
+        raise FatalError(f"cannot write --zones-out {target}: {reason}") from None
 
 
 def _snapshot_problem(document: object) -> str | None:
@@ -483,8 +484,9 @@ def _write_snapshot(target: Path, name: str, sources: list[str], sources_hash: s
     }
     try:
         write_json(target, json_text(document))
-    except OSError as exc:
-        raise FatalError(f"cannot write the snapshot {name}: {exc.strerror or exc}") from None
+    except (OSError, RecursionError) as exc:
+        reason = getattr(exc, "strerror", None) or exc
+        raise FatalError(f"cannot write the snapshot {name}: {reason}") from None
 
 
 def run(args: argparse.Namespace, cfg: Config, rep: Report) -> None:

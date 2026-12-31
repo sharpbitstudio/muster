@@ -408,7 +408,7 @@ def main(argv):
     json_out = JsonOut(None, inputs)
     try:
         json_out = JsonOut(_scan_option(words, "--json-out"), inputs)
-        if sys.version_info < MINIMUM:
+        if sys.version_info < MINIMUM and not isinstance(failure, KeyboardInterrupt):
             raise BootstrapError("Python %d.%d or newer is needed, this is %d.%d" % (MINIMUM + sys.version_info[:2]))
         if failure is not None:
             raise failure
@@ -424,8 +424,7 @@ def main(argv):
     except KeyboardInterrupt:
         return report(words, json_out, 3, "internal", "interrupted")
     except Exception as exc:  # noqa: BLE001 - a bug still ends with an envelope and exit 3
-        with contextlib.suppress(Exception):
-            traceback.print_exc()
+        _print(sys.stderr, traceback.format_exc())
         return report(words, json_out, 3, "internal", "%s: %s" % (type(exc).__name__, exc))
 
 
