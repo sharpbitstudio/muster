@@ -17,7 +17,6 @@ INPUTS = (
 
 
 def read_inputs(environ):
-    """The inputs that are given, and the problem of each one that cannot be used."""
     values, problems = {}, {}
     for name in INPUTS:
         value = environ.get("INPUT_" + name.upper().replace("-", "_"), "").strip()

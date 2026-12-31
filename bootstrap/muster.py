@@ -97,7 +97,7 @@ def _scan_inputs(words):
 def _reason(exc):
     if isinstance(exc, urllib.error.HTTPError):
         return "HTTP %d" % exc.code
-    if isinstance(getattr(exc, "reason", None), Exception):  # what a URLError wraps
+    if isinstance(getattr(exc, "reason", None), Exception):
         return _reason(exc.reason)
     return getattr(exc, "strerror", None) or str(exc) or type(exc).__name__
 
@@ -172,9 +172,23 @@ class JsonOut:
 
 
 def _print(stream, text):
-    with contextlib.suppress(AttributeError, OSError, ValueError):  # no stream, a closed one or no reader
+    try:
         stream.write(text)
         stream.flush()
+    except (AttributeError, OSError, ValueError):  # no stream, a closed one or no reader
+        _to_null_device(stream)
+
+
+def _to_null_device(stream):
+    # Otherwise the flush at interpreter exit fails again and the process exits 120.
+    with contextlib.suppress(Exception):
+        descriptor = stream.fileno()
+        null = os.open(os.devnull, os.O_WRONLY)
+        if null != descriptor:  # equal when the descriptor itself was closed
+            try:
+                os.dup2(null, descriptor)
+            finally:
+                os.close(null)
 
 
 def _print_error(message):
@@ -212,7 +226,6 @@ def report(words, json_out, code, kind, message):
 
 
 def find_profile(words):
-    """The repository root and the profile, the same ones the tool finds."""
     before = words[: _command_index(words)]
     repo, config = _scan_option(before, "--repo"), _scan_option(before, "--config")
     root = None
@@ -313,12 +326,19 @@ def _cached_digest(path):
             time.sleep(pause)
 
 
+class _RedirectHandler(urllib.request.HTTPRedirectHandler):
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        fp.close()  # the caller reads an open answer whole into memory
+        return super().redirect_request(req, fp, code, msg, headers, newurl)
+
+
 def _download(url):
     body, failures = bytearray(), []
 
     def receive():
         try:
-            with urllib.request.urlopen(url, timeout=OPERATION_SECONDS) as response:
+            opener = urllib.request.build_opener(_RedirectHandler)
+            with opener.open(url, timeout=OPERATION_SECONDS) as response:
                 block = response.read1(65536)
                 while block:
                     body.extend(block)
@@ -372,7 +392,7 @@ def get_archive(version, sha256):
         finally:
             with contextlib.suppress(OSError):
                 os.unlink(temporary)
-    except OSError as exc:
+    except (OSError, RecursionError) as exc:  # mkdir() calls itself once for each missing folder
         raise BootstrapError("the cache file %s: %s" % (path, _reason(exc)))
     return path
 
@@ -383,10 +403,11 @@ def main(argv):
     try:
         found = find_profile(words)
         inputs.append(("the profile", found[1]))
-    except Exception as exc:  # noqa: BLE001 - raised again below, once --json-out is decided
+    except (Exception, KeyboardInterrupt) as exc:  # noqa: BLE001 - raised again below, once --json-out is decided
         failure = exc
-    json_out = JsonOut(_scan_option(words, "--json-out"), inputs)
+    json_out = JsonOut(None, inputs)
     try:
+        json_out = JsonOut(_scan_option(words, "--json-out"), inputs)
         if sys.version_info < MINIMUM:
             raise BootstrapError("Python %d.%d or newer is needed, this is %d.%d" % (MINIMUM + sys.version_info[:2]))
         if failure is not None:

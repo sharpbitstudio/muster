@@ -12,6 +12,7 @@ import tempfile
 import threading
 import time
 import unittest
+import warnings
 import zipfile
 from pathlib import Path
 from unittest import mock
@@ -27,7 +28,6 @@ _spec = importlib.util.spec_from_file_location("bootstrap_under_test", SCRIPT)
 bootstrap = importlib.util.module_from_spec(_spec)
 _spec.loader.exec_module(bootstrap)
 
-# Runs the script given first in a process of its own, against the server given second.
 RUNNER = """
 import importlib.util, sys
 spec = importlib.util.spec_from_file_location("bootstrap_under_test", sys.argv[1])
@@ -89,6 +89,7 @@ class Handler(http.server.BaseHTTPRequestHandler):
 
 class BootstrapCase(unittest.TestCase):
     def setUp(self):
+        self.enterContext(warnings.catch_warnings(action="ignore"))  # of ssl, about the certificates of the machine
         self.enterContext(mock.patch.dict(os.environ))
         for key in [key for key in os.environ if key.startswith("GIT_")]:
             del os.environ[key]
@@ -143,7 +144,6 @@ class BootstrapCase(unittest.TestCase):
         return [sys.executable, "-I", "-c", RUNNER, str(SCRIPT), self.address, *argv]
 
     def failure(self, *argv: str, code: int = 2, kind: str = "bootstrap") -> str:
-        """The message of a run that must fail and say so in out.json."""
         actual, _, err = self.run_script(*argv, "--json-out", "out.json")
         document = json.loads(Path("out.json").read_bytes())
         self.assertEqual((actual, document["exit_code"], document["error"]["kind"]), (code, code, kind), err)
@@ -165,10 +165,13 @@ class DownloadTest(BootstrapCase):
             if handler.path == "/moved":
                 send(handler)
             else:
-                send(handler, b"", 302, Location="/moved")
+                # One byte short, so that a client that reads the whole body fails.
+                send(handler, body, 302, len(body) + 1, Location="/moved")
 
+        body = bytes(100 * len(ARCHIVE))
         self.server.answer = answer
-        self.assertEqual(self.run_script("loc")[0], 0)
+        with mock.patch.object(bootstrap, "SIZE_LIMIT", len(ARCHIVE)):
+            self.assertEqual(self.run_script("loc")[0], 0)
         self.assertEqual((len(self.runs()), self.server.asked), (1, ["/v1.2.3/muster.pyz", "/moved"]))
 
     def test_failed_download(self):
@@ -250,8 +253,10 @@ class DownloadTest(BootstrapCase):
         self.assertEqual((len(self.runs()), self.server.asked), (1, []))
 
     def test_file_that_cannot_be_written(self):
-        with mock.patch.object(tempfile, "mkstemp", side_effect=OSError(28, "disk full")):
-            self.assertIn("disk full", self.failure("loc"))
+        rows = ((tempfile, "mkstemp", OSError(28, "disk full")), (Path, "mkdir", RecursionError("too many folders")))
+        for owner, name, error in rows:
+            with self.subTest(name=name), mock.patch.object(owner, name, side_effect=error):
+                self.assertIn(f"{self.entry()}: {error.args[-1]}", self.failure("loc"))
 
     def test_two_processes(self):
         together = threading.Barrier(2, timeout=30)
@@ -488,8 +493,14 @@ class EndTest(BootstrapCase):
         self.assertEqual(self.run_script("check", "--json-out", "notes.json"), (0, "", ""))
 
     def test_interrupt(self):
-        with mock.patch.object(subprocess, "run", side_effect=KeyboardInterrupt):
-            self.assertEqual(self.failure("--repo", ".", "check", code=3, kind="internal"), "interrupted")
+        for during, given in (("git", ()), ("archive", ("--repo", "."))):
+            Path("out.json").write_bytes(EARLIER)
+            with self.subTest(during=during), mock.patch.object(subprocess, "run", side_effect=KeyboardInterrupt):
+                self.assertEqual(self.failure(*given, "check", code=3, kind="internal"), "interrupted")
+        Path("out.json").write_bytes(EARLIER)
+        with mock.patch.object(bootstrap.JsonOut, "_judge", side_effect=KeyboardInterrupt):
+            code, _, err = self.run_script("check", "--json-out", "out.json")
+        self.assertEqual((code, err, Path("out.json").read_bytes()), (3, "muster: error: interrupted\n", EARLIER))
 
     def test_bug(self):
         with mock.patch.object(bootstrap, "read_pin", side_effect=ArithmeticError("odd")):
@@ -516,6 +527,12 @@ class ReportTest(BootstrapCase):
         self.assertEqual((proc.returncode, proc.stdout), (2, f"::error title=muster::{name}: not found\n"))
         with mock.patch.object(sys, "stdout", None), mock.patch.object(sys, "stderr", None):
             self.assertEqual(bootstrap.main(["--config", name, "loc"]), 2)
+        for broken in ("stdout", "stderr"):
+            reader, writer = os.pipe()
+            os.close(reader)
+            with self.subTest(broken=broken), open(writer, "wb") as pipe:
+                streams = {"stdout": subprocess.DEVNULL, "stderr": subprocess.DEVNULL, broken: pipe}
+                self.assertEqual(subprocess.run(command, **streams).returncode, 2)
 
 
 if __name__ == "__main__":

@@ -1,4 +1,4 @@
-# muster's own profile: muster checks its own source tree, the bootstrap script and the GitHub Action with it.
+# muster's own profile: muster checks what it ships with it.
 schema = 1
 
 [source]

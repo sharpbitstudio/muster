@@ -44,8 +44,6 @@ class ActionCase(unittest.TestCase):
         self.enterContext(mock.patch.object(sys, "path", sys.path[:]))
 
     def run_action(self, inputs: dict[str, str], code: int = 0) -> tuple[int, list[str] | None, str, str]:
-        """The exit code, the arguments that muster got from a stand-in run that ends with `code`, or
-        None without a run, and stdout and stderr."""
         out, err = io.StringIO(), io.StringIO()
         with (
             mock.patch.dict(os.environ, {variable(name): value for name, value in inputs.items()}),
@@ -199,6 +197,7 @@ class EndTest(ActionCase):
 
 
 @unittest.skipIf(os.name == "nt", "bash may be that of another system")
+@unittest.skipUnless(shutil.which("bash"), "no bash here")
 class PythonChoiceTest(ActionCase):
     OLD = 'case "$2" in -c) echo False ;; *) echo "${0##*/} $*" ;; esac'
     NEW = OLD.replace("False", "True")
