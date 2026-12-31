@@ -705,8 +705,9 @@ def _write_summary(inv: Invocation, rep: Report) -> None:
     try:
         text = _markdown_text("\n".join(rep.md).rstrip("\n") + "\n\n")
         truncated = write_markdown(target, text, append=append or inv.summary_written, reserve=_reserve(inv))
-    except OSError as exc:
-        raise UsageError(f"cannot write the summary {inv.summary_name}: {exc.strerror or exc}") from None
+    except (OSError, RecursionError) as exc:
+        reason = getattr(exc, "strerror", None) or exc
+        raise UsageError(f"cannot write the summary {inv.summary_name}: {reason}") from None
     inv.summary_written = True
     inv.summary_truncated = truncated and inv.command == "check"
 

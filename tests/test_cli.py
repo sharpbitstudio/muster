@@ -59,7 +59,6 @@ def option_strings(parser: argparse.ArgumentParser) -> tuple[set[str], set[str]]
 
 
 def scanners() -> dict[str, dict]:
-    """The globals of the three files that scan argv on their own."""
     return {
         "cli": vars(cli),
         "entry point": runpy.run_path(str(ENTRY_POINT), run_name="entry_point"),
@@ -604,7 +603,6 @@ class ArgumentScanTest(CliCase):
                 self.assertEqual({name: rule(word) for name, rule in rules.items()}, dict.fromkeys(rules, taken))
 
     def argument_rows(self):
-        """(argv, whether the parser takes it)"""
         for option in ("--repo", "--config", "--json-out", "--baseline"):
             is_global = option in cli.GLOBAL_OPTIONS
             for value in ("out.x", "two words", "-1", "-x y"):

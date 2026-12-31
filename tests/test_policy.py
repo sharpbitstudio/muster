@@ -997,11 +997,12 @@ class OutputClashTest(PolicyCase):
 
     def test_output_dir_summary_that_cannot_be_written_is_named_by_its_repository_path(self):
         self.write("muster.toml", PROFILE + '\n[output]\ndir = "build/muster"\n')
-        with mock.patch("muster.cli.write_markdown", side_effect=PermissionError(13, "Permission denied")):
-            code, _, err = self.policy()
-        self.assertEqual(code, 2)
-        self.assertIn("cannot write the summary build/muster/policy.md: Permission denied", err)
-        self.assertNotIn(str(self.root), err)
+        for error in (PermissionError(13, "Permission denied"), RecursionError("too many folders")):
+            with self.subTest(error=error), mock.patch("muster.cli.write_markdown", side_effect=error):
+                code, _, err = self.policy()
+                self.assertEqual(code, 2)
+                self.assertIn(f"cannot write the summary build/muster/policy.md: {error.args[-1]}\n", err)
+                self.assertNotIn(str(self.root), err)
 
     def test_output_dir_summary_is_a_policy_file(self):
         profile = PROFILE.replace("policy/standard.txt", "policy/policy.md")

@@ -596,7 +596,6 @@ jobs:
           echo "$digest"
           echo "muster.pyz: \`$digest\`" >> "$GITHUB_STEP_SUMMARY"
 
-  # The action as another repository uses it, with the Python that the runner has.
   smoke:
     name: smoke (${{ matrix.os }})
     runs-on: ${{ matrix.os }}
