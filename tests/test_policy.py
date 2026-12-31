@@ -470,6 +470,10 @@ class ZoneListOutputTest(PolicyCase):
         self.assertEqual(code, 2)
         self.assertIn("cannot write --zones-out taken", err)
         self.assertTrue((self.work / "taken").is_dir())
+        with mock.patch("pathlib.Path.mkdir", side_effect=RecursionError("too many folders")):
+            code, _, err = self.policy("--zones-out", "zones.tsv")
+        self.assertEqual(code, 2)
+        self.assertIn("cannot write --zones-out zones.tsv: too many folders\n", err)
 
     def test_removed_when_stdout_cannot_take_the_envelope(self):
         class ClosedPipe(io.StringIO):
@@ -653,6 +657,10 @@ class SnapshotTest(PolicyCase):
         self.assertEqual(code, 2)
         self.assertIn("muster policy: error: cannot write the snapshot build/muster/snapshot.json: ", err)
         self.assertNotIn(str(self.root), err)
+        with mock.patch("pathlib.Path.mkdir", side_effect=RecursionError("too many folders")):
+            code, _, err = self.policy("--snapshot", "snapshot.json")
+        self.assertEqual(code, 2)
+        self.assertIn("cannot write the snapshot snapshot.json: too many folders\n", err)
 
     def test_snapshot_that_cannot_be_removed_is_named_by_its_repository_path(self):
         self.written()

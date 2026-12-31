@@ -89,7 +89,8 @@ class Handler(http.server.BaseHTTPRequestHandler):
 
 class BootstrapCase(unittest.TestCase):
     def setUp(self):
-        self.enterContext(warnings.catch_warnings(action="ignore"))  # of ssl, about the certificates of the machine
+        self.enterContext(warnings.catch_warnings())
+        warnings.filterwarnings("ignore", category=UserWarning, module="ssl")  # the certificate store of the machine
         self.enterContext(mock.patch.dict(os.environ))
         for key in [key for key in os.environ if key.startswith("GIT_")]:
             del os.environ[key]
@@ -493,10 +494,16 @@ class EndTest(BootstrapCase):
         self.assertEqual(self.run_script("check", "--json-out", "notes.json"), (0, "", ""))
 
     def test_interrupt(self):
-        for during, given in (("git", ()), ("archive", ("--repo", "."))):
+        rows = (
+            ("git", (), {}),
+            ("git, on an old Python", (), {"MINIMUM": (9, 9)}),
+            ("archive", ("--repo", "."), {}),
+        )
+        for during, given, changes in rows:
             Path("out.json").write_bytes(EARLIER)
-            with self.subTest(during=during), mock.patch.object(subprocess, "run", side_effect=KeyboardInterrupt):
-                self.assertEqual(self.failure(*given, "check", code=3, kind="internal"), "interrupted")
+            with self.subTest(during=during), mock.patch.dict(vars(bootstrap), changes):
+                with mock.patch.object(subprocess, "run", side_effect=KeyboardInterrupt):
+                    self.assertEqual(self.failure(*given, "check", code=3, kind="internal"), "interrupted")
         Path("out.json").write_bytes(EARLIER)
         with mock.patch.object(bootstrap.JsonOut, "_judge", side_effect=KeyboardInterrupt):
             code, _, err = self.run_script("check", "--json-out", "out.json")
@@ -506,6 +513,9 @@ class EndTest(BootstrapCase):
         with mock.patch.object(bootstrap, "read_pin", side_effect=ArithmeticError("odd")):
             self.assertEqual(self.failure("check", code=3, kind="internal"), "ArithmeticError: odd")
             self.assertIn("Traceback", self.run_script("check")[2])
+            with mock.patch.object(sys, "stderr", None), contextlib.redirect_stdout(io.StringIO()) as out:
+                bootstrap.main(["check", "--format", "json"])
+        self.assertEqual(json.loads(out.getvalue())["exit_code"], 3)
 
 
 class ReportTest(BootstrapCase):

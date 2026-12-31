@@ -75,7 +75,6 @@ def commit(root):
 
 
 def make(folder):
-    """A repository on branch `feature`, one commit after `main`."""
     root = Path(folder)
     root.mkdir(parents=True)
     git_init(root)
@@ -87,7 +86,6 @@ def make(folder):
 
 
 def reports(folder):
-    """The reports of a test run that started right after the snapshot."""
     root = Path(folder)
     created = json.loads((root / SNAPSHOT).read_bytes())["created_epoch_ms"]
     write(root, {JACOCO: jacoco_xml(created + 100, created + 60_000)})
