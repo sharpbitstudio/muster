@@ -2,7 +2,7 @@
 
 The step "gitleaks dir (every object, in streams)" of the job `gitleaks` in `.github/workflows/ci.yml` scans every object that any ref reaches. `tools/object_streams.py` writes the objects into five files, the streams, and gitleaks scans the folder that holds them. Read this before you change the builder or the gitleaks image. What it says about gitleaks and its default config is about version 8.30.1.
 
-The step runs `bash tools/scan_objects.sh REPO WORK` from the root of the checkout: it makes the folder `WORK` (an absolute path, which docker mounts) for the streams, the log and `report.json`, runs the builder and then gitleaks. It ends with 0 without a finding and 9 with one; any other code is a failure of the scan itself. The report names the rule and the stream of each finding, with the secret redacted. [The self-test](#the-self-test) runs the same script first.
+The step runs `bash tools/scan_objects.sh REPO WORK` from the root of the checkout: it makes the folder `WORK` (an absolute path, which docker mounts) for the streams, the log and `report.json`, runs the builder and then gitleaks. It needs what the job sets up: the image in `GITLEAKS_IMAGE` and the config in `$RUNNER_TEMP/gitleaks.toml`. It ends with 0 without a finding and 9 with one. Any other code is a failure of the scan itself, or a name that matches one of the [rules on the path alone](#rules-on-the-path-alone): the builder stops on it before gitleaks runs, and there is no report. With 9, the report names the rule and the stream of each finding, with the secret redacted. [The self-test](#the-self-test) runs the same script first.
 
 The builder takes three arguments, `REPO OUT TOTAL`: the repository, an empty folder for the streams, and a file that gets the number of bytes of all streams.
 
@@ -37,7 +37,7 @@ A stream is therefore a sequence of blocks:
 
 - A block has exactly 100000 bytes (`BLOCK`) and ends in at least two newlines. Every read ends at a block end without reading on, so each block is one chunk.
 - A record that does not fit in what is left of a block starts the next block. The rest of the block is filled with newlines.
-- A record of up to 98857 bytes of data (`SLICE`) is written whole. So every object up to that size lies whole in one chunk, as a file of that size does in a file scan.
+- A record of up to 98857 bytes of data (`SLICE`) is written whole. So every object up to that size, counted with the dots that break its [object ids](#object-ids), lies whole in one chunk, as a file of that size does in a file scan.
 - A longer record is split into slices of 98857 bytes that start every 49428 bytes (`STEP`, half a slice); the last one ends at the end of the record. Each slice is a record of its own, and its header names the object and the offset of the slice.
 
 `SLICE` is what is left of a block after the separator, the longest header (`HEADER`: the longest type, a SHA-256 id broken by a dot, and an offset of up to 20 digits), the two newlines around the data and the two newlines of padding.
@@ -99,7 +99,7 @@ The builder checks them by name instead (`PATH_ONLY`), over every name that a bl
 ## What the scan does not find
 
 - A match longer than 49428 bytes in an object of more than 98857 bytes, when no slice holds all of it.
-- In an object larger than one block, a match whose keyword is more than half a slice away. A file scan misses these across its own chunk ends in a file over 100000 bytes.
+- In an object of more than 98857 bytes, a match whose keyword is more than half a slice away, when no slice holds both. A file scan misses these only in a file over 100000 bytes, across its own chunk ends.
 - A match of a rule that is anchored at the start or end of the text, with no alternative that takes a newline: every record ends in a newline and none starts a chunk. In the default config only `sidekiq-sensitive-url` is such a rule. It ends in `(?:[\/|\#|\?|:]|$)`, so a blob that ends in such a URL without a newline, held only in history or under a skipped path, is not found here. The history scan still sees one outside the skipped paths.
 - A credential across the folder names of a tree that a ref points at directly, without an annotated tag, when `git rev-list` gives another path for the object. The builder walks complete paths only from commits and annotated tags.
 
