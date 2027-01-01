@@ -16,7 +16,7 @@ muster reads test reports after a test run and checks them against a testing pol
 python -m unittest discover -s tests -t . -v
 ```
 
-The tests under `tests/` cover the tool in `src/muster/`, `bootstrap/muster.py`, `action.yml`, `action/main.py`, `tools/hygiene.py`, `tools/build_pyz.py` and `tools/object_streams.py`; they import `muster` from `src/` without an install.
+The tests under `tests/` cover the tool in `src/muster/`, `bootstrap/muster.py`, `action.yml`, `action/main.py`, `tools/hygiene.py`, `tools/build_pyz.py` and `tools/object_streams.py`; they import `muster` from `src/` without an install. `tests/test_docs.py` compares the documents with the code: the keys, the defaults and the whole example of `docs/config.md`, the inputs and their commands in `docs/running.md`, and every relative link of `README.md`, `POLICY.md`, `AGENTS.md` and `docs/`.
 
 `tests/test_package.py` runs muster end to end in child processes. `MUSTER_UNDER_TEST` names what they run, a folder or an archive, relative to the repository root; the default is `src`. To test the archive as it is released, build it and set the variable:
 
