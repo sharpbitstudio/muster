@@ -2,12 +2,15 @@ import contextlib
 import hashlib
 import importlib.util
 import io
+import json
 import subprocess
 import sys
 import tempfile
 import unittest
 from pathlib import Path
+from unittest import mock
 
+from tests import planted_secrets
 from tests.test_gitio import GitRepoCase
 
 TOOL = Path(__file__).resolve().parents[1] / "tools" / "object_streams.py"
@@ -218,6 +221,53 @@ class RepositoryTest(StreamCase, GitRepoCase):
                 self.assertEqual((proc.returncode, proc.stdout), (1, f"::error::{message}\n"), proc.stderr)
                 self.assertNotIn("store", proc.stderr)
                 self.assertFalse(self.total.exists())
+
+    def test_planted_tokens(self):
+        self.repo = self.root / "planted"
+        planted_secrets.make(self.repo)
+        across = planted_secrets.CASES[0]
+        self.assertEqual(across.data.index(across.token) + len(across.token) // 2, SLICE)
+        _, content = self.streams()
+        for case in planted_secrets.CASES:
+            with self.subTest(case.name):
+                self.assertTrue(any(case.token in block for block in blocks(content[case.stream])))
+        with mock.patch.object(object_streams, "STEP", SLICE):
+            _, content = self.streams()
+        self.assertFalse(any(across.token in block for block in blocks(content[across.stream])))
+
+
+class PlantedReportTest(unittest.TestCase):
+    def test_verify(self):
+        cases = planted_secrets.CASES
+        found = [{"RuleID": case.rule, "File": f"/objects/{case.stream}"} for case in cases]
+        more = {"RuleID": "other-rule", "File": "/objects/objects.txt"}
+        moved = found[0] | {"File": "/objects/nuget.config"}
+        missing = [(case.name, case.rule, case.stream) for case in cases]
+        for name, report, exit_code, expected in (
+            ("all three and one more", json.dumps([*found, more]), "9", []),
+            ("one missing", json.dumps(found[1:]), "9", missing[:1]),
+            ("the right rule in the wrong stream", json.dumps([moved, *found[1:]]), "9", missing[:1]),
+            ("exit code 0", "[]", "0", [("exit code 0",), *missing]),
+            ("exit code 1", json.dumps(found), "1", [("exit code 1",)]),
+            ("no JSON", "no report", "9", [("report",)]),
+            ("no list", "null", "9", [("report",)]),
+            ("no file", None, "9", [("report",)]),
+        ):
+            with self.subTest(name), tempfile.TemporaryDirectory() as folder:
+                file = Path(folder, "findings.json")
+                if report is not None:
+                    file.write_text(report)
+                out = io.StringIO()
+                stop = self.assertRaises(SystemExit) if expected else contextlib.nullcontext()
+                with contextlib.redirect_stdout(out), stop:
+                    planted_secrets.verify(file, exit_code)
+                if expected:
+                    self.assertEqual(stop.exception.code, 1)
+                errors = [line for line in out.getvalue().splitlines() if line.startswith("::error::")]
+                self.assertEqual(len(errors), len(expected), errors)
+                for line, parts in zip(errors, expected):
+                    for part in parts:
+                        self.assertIn(part, line)
 
 
 if __name__ == "__main__":
