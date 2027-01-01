@@ -168,7 +168,7 @@ muster policy --snapshot
 
 writes `policy.snapshot`, a JSON file with the time, the paths of all source files, and a SHA-256 of the critical zones, the standard packages, the exemptions and the tables `[source]` and `[zones]` of the profile.
 
-**Write it right before the tests**, on the sources that the tests then run on: the tests must start after the snapshot, and the sources and the policy must still be the same when `coverage` runs. Writing it after the tests does not help, since the snapshot is then newer than the run. When nothing has changed since the last snapshot, the file and its time stay as they are. An invalid policy writes no snapshot and removes the old one.
+**Write it right before the tests**, on the sources that the tests then run on: the tests must start after the snapshot, and the sources and the policy must still be the same when `coverage` runs. Writing it after the tests does not help, since the snapshot is then newer than the run. When nothing has changed since the last snapshot, the file and its time stay as they are. When the policy is invalid or a policy file is missing, no snapshot is written and the old one is removed.
 
 `coverage` is `NOT EVALUATED`, with every reason listed, when one of these holds:
 

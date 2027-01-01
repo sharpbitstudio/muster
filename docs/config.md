@@ -190,6 +190,8 @@ The thresholds are those of [point 6 of POLICY.md](../POLICY.md#6-mutation-testi
 |---|---|---|---|
 | `output.dir` | path | none | The folder for the Markdown summary, `<command>.md`, overwritten by each run. Nothing is written there when `--summary-file`, or `--github` on a GitHub runner, names another summary. |
 
+A summary that `--summary-file` or `--github` names is appended to. Without any of the three, no summary is written. muster cuts its text, with a note, where the file reaches about 900 KiB, since GitHub takes at most 1 MiB for the summary of a step; a `check` then leaves out the sections that follow. All runs that append to one file share that space.
+
 ### `[check]`
 
 | Key | Type | Default | Meaning |
@@ -197,6 +199,8 @@ The thresholds are those of [point 6 of POLICY.md](../POLICY.md#6-mutation-testi
 | `check.sections` | array of strings, not empty | none | The sections that `check` runs, each listed once: `policy`, `coverage`, `duration`, `loc`, `tests`, `mutation`. They always run in this order. |
 
 With `--base`, `check` also runs `policy` when only the profile at the merge base lists it, so that dropping the section from the list does not hide the change.
+
+For one run, `--only policy,loc` keeps only the named ones of these sections, and a section that is not among them is exit code 2. `--skip loc` leaves sections out, and one that is not among them has no effect. The two options cannot be combined. A run with no section left, and `--baseline` in a run without `tests`, are exit code 2 too.
 
 Whether a section is strict is no key of the profile; the caller decides it (see [exit-codes.md](exit-codes.md#the-options-that-change-the-exit-code)).
 

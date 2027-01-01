@@ -1743,10 +1743,6 @@ class BaselineSpellingTest(SpellingCase):
 
 
 class CheckOutputTest(SpellingCase):
-    """The check command: its outputs are the envelope and the summary, by default
-    <[output].dir>/check.md; neither may be the other or the --baseline file, however they are
-    spelled, and each clash is refused with exit 2 before anything is removed or written."""
-
     PROFILE = b'schema = 1\n\n[output]\ndir = "build/muster"\n'
     BASELINE = b'{"schema_version": 1}\n'
     DEFAULT = "build/muster/check.md"

@@ -1,29 +1,3 @@
-"""The check command: the sections that [check] sections lists, in one run, with one envelope and one
-summary.
-
-The command line checks the outputs once for the whole run (muster.cli). Then the sections are
-selected: those of check.sections and, with --base, also `policy` when the profile at the merge base
-lists it there, so that a change that drops it from the list still has its policy changes reported.
---only keeps some of them, each of which must be listed; --skip leaves some out, and a name that is
-not listed has no effect. Nothing left to run is a usage error, and so is --baseline without the
-tests section. The sections run in the order of config.SECTIONS, whatever the order of the list.
-
-The policy is checked once, whether or not the policy section runs, on one UTC day that every
-section judges by (args.checked_policy and args.policy_day, which policy.checked() returns). A
-profile or a policy file that cannot be used exits 2 before any section; an invalid policy is
-reported as the policy section, INVALID, also when that section is skipped or not listed, and exits
-2: nothing can be judged against it, so no other section runs.
-
-Each section runs as its own command would, with the same options and inputs, into its own Report.
-A section that fails on its own is isolated: a fatal error, such as a key it needs that the profile
-does not set, gives it its own code 2, and a bug (an exception, or data that the envelope, the
-summary or the verdict line cannot carry) its own code 3; either one leaves only the error in the
-section, and the other sections still run. The run exits 3 when a section has code 3, else 2 when
-one has code 2, else 1 when a section has a strict violation or an input error under
---fail-on-error, else 0. On exit 2 or 3 the error of the envelope is that of the first section, in
-run order, with that code.
-"""
-
 from __future__ import annotations
 
 import argparse
@@ -90,10 +64,8 @@ def arguments(parser: argparse.ArgumentParser) -> None:
 
 
 def selected(args: argparse.Namespace, cfg: Config) -> list[str]:
-    """The sections to run, in the order of config.SECTIONS. Those that can run are check.sections
-    and, when the merge base of --base was found and its profile passed the schema
-    (args.base_side, which changes.base_inputs() has read), `policy` when that profile lists it.
-    A missing key is a ConfigError; any other problem a usage error."""
+    """`policy` also counts as listed when only the profile at the merge base lists it, so that a change cannot
+    hide by dropping it. changes.base_inputs() must have set args.base_side before."""
     require(cfg, "check.sections")
     listed = set(cfg.get("check.sections"))
     side = getattr(args, "base_side", None)
@@ -120,10 +92,8 @@ def _report(args: argparse.Namespace, name: str) -> Report:
 
 
 def validate(args: argparse.Namespace, cfg: Config) -> tuple[Report, PolicyError] | None:
-    """Check the policy once, on today's UTC day, and keep both in args.checked_policy and
-    args.policy_day for the sections. A ConfigError or a PolicyError is raised; an invalid policy
-    gives the policy section, INVALID with its own code 2, and the error to report; None when the
-    policy is valid."""
+    """Must run before the sections: they read args.checked_policy and args.policy_day through policy.checked(),
+    which without them checks the policy again, maybe on another day."""
     day = policy.utc_today()
     found = policy.check_policy(args, cfg, day)
     args.checked_policy, args.policy_day = found, day
@@ -186,9 +156,6 @@ def run_sections(
 
 
 def result(outcomes: Sequence[Outcome]) -> tuple[int, tuple[str, str] | None]:
-    """The exit code of the run and the error of the envelope: 3 when a section has its own code 3,
-    else 2 when one has 2, with the error of the first such section; else 1 when a section has a
-    strict violation or an input error under --fail-on-error, else 0, without an error."""
     for code in (3, 2):
         failed = next((outcome for outcome in outcomes if outcome.rep.code == code), None)
         if failed is not None:

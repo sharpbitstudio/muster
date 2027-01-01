@@ -1,15 +1,3 @@
-"""Tests of the check command, end to end through cli.main on a synthetic git repository: the
-selection of the sections, the one check of the policy, the isolation of a section that fails on
-its own, the exit code and the error of the envelope, each section against its own command, the
-final line and the room the summary keeps for it, and a check envelope as the baseline of the tests.
-
-Every run happens in temporary folders, with git's global and system configuration switched off.
-The repository is on branch `feature`, cut from `main` with nothing committed since. Each test
-starts after a "test run": the snapshot from `policy --snapshot`, then the JaCoCo, JUnit and PIT
-reports, timed from the snapshot. The exemption ends ten days after the day the test runs, so that
-no fixture expires.
-"""
-
 import argparse
 import contextlib
 import errno

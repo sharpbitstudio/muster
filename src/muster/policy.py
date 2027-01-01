@@ -280,10 +280,8 @@ def check_policy(args: argparse.Namespace, cfg: Config, today: date) -> CheckedP
 
 
 def checked(args: argparse.Namespace, cfg: Config) -> tuple[CheckedPolicy, date]:
-    """The checked policy and the UTC day it was checked on: those `check` has kept in
-    args.checked_policy and args.policy_day, so that every section of one run judges the same
-    policy on the same day; else check_policy() on args.today (a hidden option of coverage) or
-    today."""
+    """What a section of `check` calls instead of check_policy(), so that all sections of a run judge the same
+    policy on the same UTC day."""
     if getattr(args, "checked_policy", None) is not None:
         return args.checked_policy, args.policy_day
     today = getattr(args, "today", None) or utc_today()
