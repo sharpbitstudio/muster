@@ -16,7 +16,7 @@ muster reads test reports after a test run and checks them against a testing pol
 python -m unittest discover -s tests -t . -v
 ```
 
-The tests under `tests/` cover the tool in `src/muster/`, `bootstrap/muster.py`, `action.yml`, `action/main.py`, `tools/hygiene.py`, `tools/build_pyz.py` and `tools/object_streams.py`; they import `muster` from `src/` without an install. `tests/test_docs.py` compares the documents with the code: the keys, the defaults and the whole example of `docs/config.md`, the inputs and their commands in `docs/running.md`, and every relative link of `README.md`, `POLICY.md`, `AGENTS.md` and `docs/`. `tests/test_json_docs.py` checks the JSON of every command against `schema/report-v1.json` and the tables of `docs/json.md`.
+The tests under `tests/` cover the tool in `src/muster/`, `bootstrap/muster.py`, `action.yml`, `action/main.py`, `tools/hygiene.py`, `tools/build_pyz.py`, `tools/object_streams.py`, `tools/check_release.py` and the permissions and scripts of `.github/workflows/release.yml`; they import `muster` from `src/` without an install. `tests/test_docs.py` compares the documents with the code: the keys, the defaults and the whole example of `docs/config.md`, the inputs and their commands in `docs/running.md`, and every relative link of `README.md`, `POLICY.md`, `AGENTS.md` and `docs/`. `tests/test_json_docs.py` checks the JSON of every command against `schema/report-v1.json` and the tables of `docs/json.md`.
 
 `tests/test_package.py` runs muster end to end in child processes. `MUSTER_UNDER_TEST` names what they run, a folder or an archive, relative to the repository root; the default is `src`. To test the archive as it is released, build it and set the variable:
 
@@ -62,6 +62,25 @@ python -I src check --base origin/main
 ## Archive
 
 muster is released as one file, `muster.pyz`, pinned by its SHA-256. `python tools/build_pyz.py` writes it to `dist/`, with its digest in `muster.pyz.sha256`, and prints the digest. The same source gives the same bytes on every system and Python version, so the build takes nothing but names and content from the files. Under `src/` it accepts only regular `.py` files with ASCII names and LF line endings, and no links; anything else, `__pycache__` folders aside, fails the build.
+
+## Release
+
+The workflow `.github/workflows/release.yml` prepares a release as a draft; the owner publishes it.
+
+Before the run, the owner:
+
+1. merges a change that sets `__version__` in `src/muster/__init__.py` and adds the line `## X.Y.Z - YYYY-MM-DD` to `CHANGELOG.md`, and waits until `ci` has passed on `main`;
+2. builds the archive from a clean checkout of that commit and compares its digest with the one in the summary of the job `pyz`;
+3. starts the workflow on `main` with the version and that digest.
+
+The job `build` refuses any other branch and a commit whose newest `ci` run on `main` did not pass. It runs the tests, builds the archive and compares it with the two inputs (`tools/check_release.py`). The job `draft` can write to the repository, so it runs no code of it. It checks the archive against the digest again, refuses a version that has a tag, a release or a draft, attests the archive, verifies the attestation, makes the draft with `muster.pyz`, `muster.pyz.sha256` and `muster.pyz.sigstore.json`, and reads it back. The owner looks at the draft and publishes it, which makes the tag `vX.Y.Z` at the commit.
+
+The workflow never publishes a release, never makes or moves a tag and never deletes anything. After a run that failed or was cancelled:
+
+- a draft can be left, also one without all its files. Delete it by hand: the next run refuses the version while it is there. A draft has no tag, so there is none to delete;
+- an attestation stays, since it is public for ever. It does no harm: it is true for the same archive, and the next run makes its own.
+
+The workflow cannot be tried without making an attestation. After a change, run its scripts against stand-ins of `gh` and `git`.
 
 ## Checks
 

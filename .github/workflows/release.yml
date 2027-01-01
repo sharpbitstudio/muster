@@ -1,0 +1,257 @@
+name: release
+
+# Makes a draft and never publishes it; "Release" in AGENTS.md describes the whole procedure.
+on:
+  workflow_dispatch:
+    inputs:
+      version:
+        description: The version to release, as in src/muster/__init__.py
+        required: true
+        type: string
+      sha256:
+        description: The SHA-256 of muster.pyz, built by hand from the same commit
+        required: true
+        type: string
+
+permissions:
+  contents: read
+
+concurrency:
+  group: release
+  cancel-in-progress: false
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      contents: read
+      actions: read
+    steps:
+      - name: Only from main
+        run: |
+          if [ "$GITHUB_REF" != refs/heads/main ]; then
+            echo "::error::a release is made from main only"
+            exit 1
+          fi
+
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.sha }}
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: CI passed on this commit
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -eu
+          if ! newest="$(gh api \
+            "repos/$GITHUB_REPOSITORY/actions/workflows/ci.yml/runs?head_sha=$GITHUB_SHA&event=push&branch=main&per_page=100" \
+            --jq '.workflow_runs | max_by(.run_number) | if . then "\(.status) \(.conclusion)" else "no run" end')"; then
+            echo "::error::cannot read the runs of ci.yml"
+            exit 1
+          fi
+          if [ "$newest" != "completed success" ]; then
+            echo "::error::the newest run of ci.yml on main for this commit must be completed with success, not: $newest"
+            exit 1
+          fi
+
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.13"
+
+      - name: Unit tests
+        run: python -m unittest discover -s tests -t . -v
+
+      - name: Own policy
+        run: python -I src policy
+
+      - name: Build the archive
+        run: python -I tools/build_pyz.py
+
+      - name: Package tests over the archive
+        env:
+          MUSTER_UNDER_TEST: dist/muster.pyz
+        run: python -m unittest tests.test_package -v
+
+      # Without the -- a version of --help would end the check with exit code 0.
+      - name: Version, changelog and SHA-256
+        env:
+          VERSION: ${{ inputs.version }}
+          SHA256: ${{ inputs.sha256 }}
+        run: python -I tools/check_release.py -- "$VERSION" "$SHA256"
+
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: release
+          path: |
+            dist/muster.pyz
+            dist/muster.pyz.sha256
+          if-no-files-found: error
+          overwrite: true # a re-run replaces its own
+          retention-days: 1
+
+  # Can write to the repository, so it has no checkout and runs no code of it.
+  draft:
+    needs: build
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: write
+      id-token: write
+      attestations: write
+    env:
+      VERSION: ${{ inputs.version }}
+      SHA256: ${{ inputs.sha256 }}
+      TAG: v${{ inputs.version }}
+      TITLE: muster ${{ inputs.version }}
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: release
+          path: release
+
+      - name: Exactly the two files of the build
+        run: |
+          set -eu
+          export LC_ALL=C
+          if [ "$(ls -A release)" != $'muster.pyz\nmuster.pyz.sha256' ]; then
+            echo "::error::the artifact does not hold exactly muster.pyz and muster.pyz.sha256"
+            exit 1
+          fi
+          for file in release/muster.pyz release/muster.pyz.sha256; do
+            if [ -L "$file" ] || [ ! -f "$file" ]; then
+              echo "::error::$file is not a regular file"
+              exit 1
+            fi
+          done
+          digest="$(sha256sum < release/muster.pyz)"
+          if [ "${digest%% *}" != "$SHA256" ]; then
+            echo "::error::muster.pyz has another SHA-256, ${digest%% *}"
+            exit 1
+          fi
+          if ! printf '%s  muster.pyz\n' "$SHA256" | cmp - release/muster.pyz.sha256; then
+            echo "::error::muster.pyz.sha256 is not one line of the digest and muster.pyz"
+            exit 1
+          fi
+
+      # Last before the attestation, which is public and stays for ever.
+      - name: No tag and no release of this version
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GIT_TERMINAL_PROMPT: "0"
+        run: |
+          set -eu
+          rc=0
+          git ls-remote --exit-code "$GITHUB_SERVER_URL/$GITHUB_REPOSITORY" "refs/tags/$TAG" || rc=$?
+          if [ "$rc" -eq 0 ]; then
+            echo "::error::the tag $TAG exists"
+            exit 1
+          fi
+          if [ "$rc" -ne 2 ]; then
+            echo "::error::cannot read the tags: git ended with exit code $rc"
+            exit 1
+          fi
+          # A lookup by tag does not see a draft; the list does.
+          if ! taken="$(gh api --paginate "repos/$GITHUB_REPOSITORY/releases?per_page=100" \
+            --jq '.[] | select(.tag_name == env.TAG or .name == env.TAG or .name == env.TITLE) | .html_url')"; then
+            echo "::error::cannot read the releases"
+            exit 1
+          fi
+          if [ -n "$taken" ]; then
+            echo "$taken"
+            echo "::error::a release or a draft of $TAG exists"
+            exit 1
+          fi
+
+      - name: Attest the archive
+        id: attest
+        uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6 # v4.2.2
+        with:
+          subject-path: release/muster.pyz
+
+      - name: Verify the attestation
+        env:
+          BUNDLE: ${{ steps.attest.outputs.bundle-path }}
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -eu
+          cp -- "$BUNDLE" release/muster.pyz.sigstore.json
+          gh attestation verify release/muster.pyz \
+            --bundle release/muster.pyz.sigstore.json \
+            --repo "$GITHUB_REPOSITORY" \
+            --signer-workflow "$GITHUB_REPOSITORY/.github/workflows/release.yml" \
+            --source-digest "$GITHUB_SHA" \
+            --signer-digest "$GITHUB_SHA" \
+            --source-ref refs/heads/main \
+            --deny-self-hosted-runners
+
+      - name: Create the draft
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -eu
+          url="$GITHUB_SERVER_URL/$GITHUB_REPOSITORY"
+          fence='```'
+          cat > "$RUNNER_TEMP/notes.md" <<EOF
+          Built from the commit [$GITHUB_SHA]($url/commit/$GITHUB_SHA). The changes are in [CHANGELOG.md]($url/blob/$GITHUB_SHA/CHANGELOG.md).
+
+          SHA-256 of \`muster.pyz\`: \`$SHA256\`
+
+          The pin for \`muster.toml\`:
+
+          ${fence}toml
+          [tool]
+          version = "$VERSION"
+          sha256  = "$SHA256"
+          $fence
+
+          Verify the download:
+
+          ${fence}sh
+          sha256sum -c muster.pyz.sha256
+          gh attestation verify muster.pyz --repo $GITHUB_REPOSITORY --bundle muster.pyz.sigstore.json
+          gh attestation verify muster.pyz --repo $GITHUB_REPOSITORY
+          $fence
+          EOF
+          prerelease=()
+          case "$VERSION" in *-*) prerelease=(--prerelease) ;; esac
+          if ! gh release create "$TAG" --repo "$GITHUB_REPOSITORY" --draft --target "$GITHUB_SHA" \
+            --title "$TITLE" --notes-file "$RUNNER_TEMP/notes.md" "${prerelease[@]}" \
+            release/muster.pyz release/muster.pyz.sha256 release/muster.pyz.sigstore.json; then
+            echo "::error::cannot create the draft; if the releases show one for $TAG, delete it by hand before the next run"
+            exit 1
+          fi
+
+      - name: The draft is complete
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -eu
+          {
+            echo "draft: true, commit: $GITHUB_SHA"
+            echo "muster.pyz: uploaded, sha256:$SHA256"
+            for name in muster.pyz.sha256 muster.pyz.sigstore.json; do
+              digest="$(sha256sum < "release/$name")"
+              echo "$name: uploaded, sha256:${digest%% *}"
+            done
+          } > "$RUNNER_TEMP/expected"
+          # The list can lag behind the upload for a moment.
+          for pause in 5 10 20 0; do
+            if ! gh api --paginate "repos/$GITHUB_REPOSITORY/releases?per_page=100" --jq '
+              .[] | select(.tag_name == env.TAG)
+              | "draft: \(.draft), commit: \(.target_commitish)",
+                (.assets | sort_by(.name)[] | "\(.name): \(.state), \(.digest // "no digest")")
+              ' > "$RUNNER_TEMP/listed"; then
+              echo "::error::cannot read the draft of $TAG; delete it by hand before the next run"
+              exit 1
+            fi
+            if cmp -s "$RUNNER_TEMP/expected" "$RUNNER_TEMP/listed"; then
+              exit 0
+            fi
+            sleep "$pause"
+          done
+          diff "$RUNNER_TEMP/expected" "$RUNNER_TEMP/listed" || true
+          echo "::error::the draft of $TAG is not as expected (<), the API lists (>); delete it by hand before the next run"
+          exit 1
