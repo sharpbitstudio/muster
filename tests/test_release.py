@@ -69,6 +69,11 @@ class CheckReleaseTest(unittest.TestCase):
                 expected = (0, []) if accepted else (1, [f"::error::VERSION: must be {TOOL_VERSION_SHAPE}"])
                 self.assertEqual(self.check(version, DIGEST, version, {}), expected)
 
+    @unittest.skipIf(muster.__version__.endswith(".dev0"), "a development version has no line in the changelog")
+    def test_own_version_is_in_the_changelog(self):
+        problems = check_release.find_problems(REPO_ROOT, muster.__version__, DIGEST)
+        self.assertEqual([text for text in problems if text.startswith(("VERSION", LOG))], [])
+
 
 class WorkflowTest(unittest.TestCase):
     def setUp(self):
