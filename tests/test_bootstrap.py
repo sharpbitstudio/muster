@@ -1,4 +1,5 @@
 import contextlib
+import gc
 import hashlib
 import http.server
 import importlib.util
@@ -196,6 +197,9 @@ class DownloadTest(BootstrapCase):
             ("cannot download", lambda handler: send(handler, b"", 302, Location="http://[x"), {}),
             ("checksum mismatch: ", lambda handler: send(handler, OTHER), {}),
         )
+        # Two of the answers are never closed; collected in a later test, they would warn in its stderr.
+        warnings.simplefilter("ignore", ResourceWarning)
+        self.addCleanup(gc.collect)
         for expected, answer, limits in rows:
             with self.subTest(expected=expected), mock.patch.dict(vars(bootstrap), limits):
                 self.server.answer = answer
