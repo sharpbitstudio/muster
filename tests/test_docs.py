@@ -96,7 +96,7 @@ class RunningDocTest(unittest.TestCase):
 
 class LinkTest(unittest.TestCase):
     def test_relative_links(self):
-        names = ["README.md", "POLICY.md", "AGENTS.md"]
+        names = ["README.md", "POLICY.md", "AGENTS.md", "CHANGELOG.md"]
         names += [path.relative_to(REPO_ROOT).as_posix() for path in sorted((REPO_ROOT / "docs").glob("*.md"))]
         for name in names:
             for link in LINK.findall(FENCED.sub("", read(name))):

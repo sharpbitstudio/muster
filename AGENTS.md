@@ -2,7 +2,7 @@
 
 This is the entry point for anyone who changes this repository, whether a person or a coding agent.
 
-muster reads test reports after a test run and checks them against a testing policy ([POLICY.md](POLICY.md)). The project is pre-release: the tool is being built up to 0.1, and most of `docs/` arrives with 0.1.
+muster reads test reports after a test run and checks them against a testing policy ([POLICY.md](POLICY.md)). [CHANGELOG.md](CHANGELOG.md) lists the releases.
 
 ## Code
 
@@ -74,6 +74,8 @@ Before the run, the owner:
 3. starts the workflow on `main` with the version and that digest.
 
 The job `build` refuses any other branch and a commit whose newest `ci` run on `main` did not pass. It runs the tests, builds the archive and compares it with the two inputs (`tools/check_release.py`). The job `draft` can write to the repository, so it runs no code of it. It checks the archive against the digest again, refuses a version that has a tag, a release or a draft, attests the archive, verifies the attestation, makes the draft with `muster.pyz`, `muster.pyz.sha256` and `muster.pyz.sigstore.json`, and reads it back. The owner looks at the draft and publishes it, which makes the tag `vX.Y.Z` at the commit.
+
+The first change of `src/` after a release raises `__version__` to the next version with `.dev0`, such as `0.2.0.dev0`, so that no other source carries the number of a release.
 
 The workflow never publishes a release, never makes or moves a tag and never deletes anything. After a run that failed or was cancelled:
 
