@@ -60,7 +60,7 @@ The Action uses the Python that is already on the runner. If that one is older t
 | `snapshot` | `policy` | `true` writes the snapshot, at `policy.snapshot` of the profile. |
 | `config` | `check`, `policy`, `coverage`, `duration`, `loc`, `tests`, `mutation`, `version` | The profile, relative to the root of the repository. |
 | `working-directory` | `check`, `policy`, `coverage`, `duration`, `loc`, `tests`, `mutation`, `version` | The folder to run in, relative to the workspace. It must be inside the repository to check. |
-| `json-out` | `check`, `policy`, `coverage`, `duration`, `loc`, `tests`, `mutation`, `version` | The file for the JSON envelope, relative to the working directory. |
+| `json-out` | `check`, `policy`, `coverage`, `duration`, `loc`, `tests`, `mutation`, `version` | The file for the [JSON envelope](json.md), relative to the working directory. |
 
 An empty input counts as left out. What `strict` and `fail-on-error` change is in [exit-codes.md](exit-codes.md#the-options-that-change-the-exit-code).
 

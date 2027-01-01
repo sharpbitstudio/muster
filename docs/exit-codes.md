@@ -65,7 +65,7 @@ An invalid policy ends the run with exit code 2 before any other section, whiche
 
 ## stdout and stderr
 
-- Text mode prints workflow annotations (`::warning ...`, `::error ...`) and one line for each section to stdout. `--format json` prints only the JSON envelope there.
+- Text mode prints workflow annotations (`::warning ...`, `::error ...`) and one line for each section to stdout. `--format json` prints only the [JSON envelope](json.md) there.
 - When stdout is missing or cannot be written, such as a pipe whose reader has gone, every command exits with 3, in place of any other code. The files of `--json-out` and of the summary are still written and report the error. So do not cut the output with a command that stops reading early, such as `head`. The one exception is the final line of `check`: when only that line cannot be written, the exit code stays.
 - stderr gets the messages of exit codes 2 and 3. A stderr that is missing or cannot be written never changes the exit code.
 

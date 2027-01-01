@@ -6,7 +6,8 @@ import unittest
 from pathlib import Path
 
 import muster
-from tests.test_check import APP, JACOCO, CheckCase
+from tests.test_check import APP, JACOCO, CheckCase, Run
+from tests.test_json_docs import problems
 
 ARTIFACT = Path(__file__).resolve().parents[1] / os.environ.get("MUSTER_UNDER_TEST", "src")
 
@@ -23,6 +24,11 @@ class PackageTest(CheckCase):
             encoding="utf-8",
         )
         return proc.returncode, proc.stdout or "", proc.stderr or ""
+
+    def command(self, *argv: str, **options) -> Run:
+        run = super().command(*argv, **options)
+        self.assertEqual(problems(run.env), [])
+        return run
 
     def test_version(self):
         self.assertEqual(self.main("version"), (0, f"muster {muster.__version__}\n", ""))
