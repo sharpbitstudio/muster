@@ -1,12 +1,5 @@
-"""Report output: workflow annotations, the verdict state of a check, the Markdown summary and the
-JSON envelope.
-
-Annotations use the GitHub workflow command syntax; the summary is capped in bytes so that it fits
-the step summary. A write can keep a reserve free under the cap, for a line that must come after it
-whole: `check` keeps FINAL_LINE_RESERVE for its final line. A summary that is already above the cap
-less the reserve when a run starts still gets that line whole, past the cap (a known limitation).
-The envelope has the same shape for every command and every exit code.
-"""
+"""What a run reports. SUMMARY_CAP_BYTES is below the 1 MiB that GitHub takes for the summary of a step, with
+room for what may still be written past it: truncation notices and the final line of `check`."""
 
 from __future__ import annotations
 
@@ -171,9 +164,8 @@ def cap_markdown(text: str, budget: int) -> str:
 
 
 def write_markdown(path: Path, text: str, append: bool = True, reserve: int = 0, *, capped: bool = True) -> bool:
-    """Append `text` to the summary, or overwrite it; returns whether the text was truncated. A
-    capped write keeps `reserve` bytes, less what a truncation notice may take, free under
-    SUMMARY_CAP_BYTES, counting what the file appended to holds; an uncapped one writes it whole."""
+    """Returns whether the text was truncated. The truncation notice is written even when nothing else fits, so
+    it can take from `reserve`, which must have room for it."""
     path.parent.mkdir(parents=True, exist_ok=True)
     used = path.stat().st_size if append and path.exists() else 0
     shown = cap_markdown(text, max(0, SUMMARY_CAP_BYTES - reserve - used)) if capped else text

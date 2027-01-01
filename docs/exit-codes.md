@@ -43,7 +43,7 @@ A missing JaCoCo report and missing JUnit results are no input errors: the secti
 - The profile: missing, not valid, or without a key that the command needs ([config.md](config.md)).
 - The policy: a policy file is missing or breaks a rule, a source file is not classified, an exemption has expired. `policy`, `coverage`, `mutation`, `coverage-diff` and `check` check this; `duration`, `loc`, `tests` and `mutation-diff` do not read the policy files.
 - The reports: a source file that is found under two folders of `source.roots`.
-- The outputs: the file of `--json-out`, the summary, the snapshot or `--zones-out` cannot be written, or it is the profile, an input, another output, or a file under a source or a test folder. On such a clash nothing is removed or written.
+- The outputs: the file of `--json-out`, the summary, the snapshot or `--zones-out` cannot be written, or it is the profile, an input, another output, or a file under a source or a test folder. With `--base`, for `policy` and `check`, the files and folders that the profile at the merge base names count too. On such a clash nothing is removed or written.
 
 ## A base that cannot be resolved
 
@@ -71,7 +71,7 @@ An invalid policy ends the run with exit code 2 before any other section, whiche
 
 ## The final line of `check`
 
-`check` ends with one line that says how the run ended: `muster: PASSED` on exit code 0, and `muster: FAILED` on any other. It is the last line of stdout in text mode, and the last paragraph of the summary in both modes.
+`check` ends with one line that says how the run ended: `muster: PASSED` on exit code 0, and `muster: FAILED` on any other. It is the last line of stdout in text mode, and the last paragraph of the summary in both modes, also when the summary [was cut](config.md#output).
 
 `muster: PASSED` means that the exit code is 0, not that every section had a verdict. Without strict sections, a run with warnings and input errors passes too.
 
@@ -82,4 +82,4 @@ There is no final line
 - on stdout when stdout could not be written; the summary still has it;
 - when the command line is so wrong that the command is not known, such as a misspelled `check`.
 
-The [bootstrap](running.md#the-bootstrap) and the [GitHub Action](running.md#the-github-action) print `muster: FAILED` too when they cannot start a `check` run.
+muster on a Python older than 3.11, the [bootstrap](running.md#the-bootstrap) and the [GitHub Action](running.md#the-github-action) print `muster: FAILED` too when they cannot start a `check` run.

@@ -1,12 +1,5 @@
-"""Entry point for `python -I src` and for the zipapp: the folder, or the archive, is sys.path[0].
-
-The version check comes before any import that needs Python 3.11, so this file must stay valid
-syntax for older versions (3.8 and newer). When the command line cannot run, this file still keeps
-its contract: the JSON envelope goes to --json-out, when write_json_out() allows it, and, with
---format json, to stdout; text mode prints an error annotation, and for `check` then its final line,
-`muster: FAILED`. On an older Python the exit code is 2; when the command line cannot be imported (a
-broken install, say), it is 3 and the traceback goes to stderr.
-"""
+"""Entry point of `python -I src` and of the archive. It must stay Python 3.8 syntax, and import nothing that
+needs 3.11 before the version check, so that an older Python gets an error that says so."""
 
 import json
 import os

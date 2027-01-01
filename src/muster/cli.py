@@ -1,46 +1,5 @@
-"""The command line: global options, the commands, exit codes and the JSON envelope on every exit.
-
-Exit codes: 0 pass (violations and input errors in warn-only mode); 1 a violation in a strict
-section, or an input error under strict or --fail-on-error; 2 a usage or configuration error,
-always; 3 an internal error (a bug), always.
-
-The envelope is written to --json-out, and printed with --format json, on every exit, a usage error
-and a bug included; only a bug before the outputs are checked leaves --json-out and the summary as
-they are. When argparse fails, or a file name it read is empty (or '-' for --json-out),
---json-out, --format and the summary file are read from argv the way argparse would have read them,
-and --repo and --config from the words before the command; otherwise the parsed values count. No
-output file (the envelope, the summary, the command's own outputs) may be the config file, an input
-of the command (also one its options name), a file under a source or test folder, a protected file
-of the repository or another output: on such a clash nothing is removed or written. A profile that
-fails its check, or one that no command reads (after a failed parse of argv, where the default
-config file of the repository is refused too, and for `version`), still names every file and folder
-it can, as far as it parses; there it is read only when it is a regular file, and a path that
-cannot be resolved (a busy named pipe on Windows, say) is no clash. After a failed parse, the files
-that --before, --after, --diff-file and --baseline (a value that is not a count) name as read from
-argv, and the JUnit files under the folders of --junit-before and --junit-after, are refused too, as
-far as they can be found. These best-effort checks do not refuse what only a command would find,
-the JUnit files of tests.results (a glob); and the fallback in src/__main__.py, for an older Python
-or a broken install, has a narrower check of --json-out. Once that holds, the outputs that must not
-outlive a failed run are removed before the command does anything else, and those removed when the
-run fails go on any exit 2 or 3. With `policy --base` and `check --base`, the profile at the merge
-base, the policy files it names and its source and test folders count as inputs and folders as
-well: also when the current profile fails its check, and after a failed parse for the merge base of
-each usable --base ref read from argv (not empty, no option to git, no NUL), as far as the
-repository and that merge base can be found.
-
-`check` runs several sections (muster.check) after one check of the outputs for the whole run: its
-inputs are the files the profile names, the file of --baseline and, with --base, those of the
-profile at the merge base, whichever sections run; its protected files are those of every command;
-its outputs are only the envelope and the summary (by default <[output].dir>/check.md). It ends with
-a final line, `muster: PASSED` on exit 0 and `muster: FAILED` on any other exit, written once the
-exit code is final: last on stdout in text mode, and as the last paragraph of the summary, for which
-every earlier write of the run keeps report.FINAL_LINE_RESERVE free under the cap.
-
-A stdout that is missing, or that fails at a write or at the flush, makes every command exit 3, in
-text mode as in JSON mode and in place of any other code; nothing more goes to stdout, and the files
-still say so. Only the final line of `check` comes after that flush: a failure there changes no exit
-code.
-"""
+"""The command line. No file may be removed or written before every output is checked against the files that
+the run reads or protects; when argv or the profile cannot be used, against those that can still be found."""
 
 from __future__ import annotations
 
@@ -616,14 +575,8 @@ def _scanned_inputs(words: list[str]) -> tuple[Inputs, dict[str, str]]:
 
 
 def _arm_scanned(inv: Invocation) -> None:
-    """argparse failed, or a file name it read is empty or '-': the --json-out and the summary file
-    read from argv are refused when they are the config file named before the command or the default
-    one of the repository, a file that profile names or a file under one of its source or test
-    folders, as far as it parses (the --repo and --config read from argv may be anything), or an
-    input file of the options as read from argv (_scanned_inputs(): --before, --after, --diff-file,
-    a --baseline that is no count, and the JUnit files of --junit-before and --junit-after), or for
-    `policy` and `check` a file or a folder of the profile at the merge base
-    (_refuse_scanned_base()); else the envelope and the line go there."""
+    """The outputs when argv cannot be used. Every value read from argv may be anything here, and only a
+    UsageError may be raised: any other exception would turn the exit code 2 into 3."""
     words = _options(inv.argv)
     json_out = _scan_option(words, "--json-out")
     json_out = json_out if json_out not in ("", "-") else None
@@ -649,13 +602,8 @@ def _arm_scanned(inv: Invocation) -> None:
 def _refuse_scanned_base(
     inv: Invocation, named: Inputs, repo: str | None, value: str, refs: list[str | None]
 ) -> None:
-    """After a failed parse of `policy` or `check`: refuse an output that is a file, or is under a
-    folder, that the profile at the merge base of a --base ref read from argv names
-    (changes.base_inputs()), for each of `refs` in turn, as far as the repository and the merge base
-    can be found: exit 2, and nothing is removed or written. An occurrence without a value and a
-    repeated ref are skipped; a ref that git could read as an option, a NUL in `repo` or `value`, no
-    repository or no merge base give nothing. A path that cannot be resolved is no clash. Only a
-    UsageError is raised."""
+    """`refs` holds every --base of argv, not only the last one, which argparse would take. Only a UsageError
+    may be raised, as in _arm_scanned()."""
     usable = [ref for ref in dict.fromkeys(refs) if ref is not None and not ref_problem(ref)]
     if not usable or "\0" in value or "\0" in (repo or ""):
         return
@@ -696,9 +644,6 @@ def _reserve(inv: Invocation) -> int:
 
 
 def _write_summary(inv: Invocation, rep: Report) -> None:
-    """Append to the summary file of the command line; overwrite <[output].dir>/<command>.md (append
-    once this run wrote there); without a summary file write nothing. In a check run, once a write
-    was truncated, nothing more is written but the final line."""
     if inv.summary is None or inv.summary_truncated:
         return
     target, append = inv.summary
@@ -726,10 +671,8 @@ def _commits(inv: Invocation, args: argparse.Namespace) -> None:
 def _check_outputs(
     args: argparse.Namespace, inv: Invocation, analysis: Analysis, json_out: str | None, summary: Summary | None
 ) -> Config:
-    """Check the outputs of a run against the files `analysis` names, arm the envelope and the
-    summary, and remove what must not outlive a failed run; returns the profile. On a profile that
-    fails its check, its ConfigError is raised once the outputs are checked against what it still
-    names; nothing is removed then. _commits() has set args.repo_root."""
+    """Each _arm() comes after the checks that can be made by then: from there on a FatalError is written to
+    these files, so an unchecked one could be an input. _commits() has set args.repo_root."""
     root = args.repo_root
     options, walked = _option_inputs(analysis, args)
     given = [("the config file", config_path(root, args.config)), *options]
@@ -901,10 +844,6 @@ def _remove_failed_outputs(inv: Invocation) -> None:
 
 
 def _write_failure_line(inv: Invocation, line: str) -> None:
-    """Best effort: the summary says the command failed. A summary of the command line is appended
-    to; <[output].dir>/<command>.md is overwritten unless this run already wrote there, which it has
-    once the line is written. In a check run the line keeps the reserve of the final line, and none
-    is written after a truncated write."""
     if inv.summary is None or inv.summary_truncated:
         return
     target, append = inv.summary
@@ -979,12 +918,8 @@ def _finish(inv: Invocation, code: int, error: tuple[str, str] | None, usage: st
 
 
 def _write_final_line(inv: Invocation, code: int) -> None:
-    """The last word of a check run, once its exit code is final: `muster: PASSED` on exit 0, else
-    `muster: FAILED`. In text mode it is the last line of stdout, unless a write there failed; in
-    the summary, when there is one, it is its own paragraph, appended when the summary is appended
-    to or this run already wrote there, and written whole, past the cap if need be. It never raises:
-    a summary that cannot be written gets an error line on stderr, and the exit code stays, as it
-    does when stdout fails only now."""
+    """The envelope already holds the final exit code, so a failure here must not raise or change it. Uncapped:
+    a summary that was nearly full before the run still gets the line whole."""
     line = "muster: PASSED" if code == EXIT_PASS else "muster: FAILED"
     if inv.summary is not None:
         target, append = inv.summary

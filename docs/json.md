@@ -21,6 +21,11 @@ The file is written on every exit code, 2 and 3 included, with these exceptions:
 | The GitHub Action finds no Python, or cannot change to `working-directory` | 2 | as it was |
 | The process is killed or interrupted | any | missing, incomplete or as it was |
 
+muster can refuse only the files that it knows, and overwrites FILE in these two cases:
+
+- FILE is a JUnit file that `tests.results` matches, and the command is `version`, or the command line or the profile is not valid.
+- FILE is named only by the profile, or is under one of its folders, and the profile is missing or no valid TOML.
+
 ## When a document is valid
 
 A file can be left from an earlier run. So:
@@ -111,6 +116,8 @@ Every key of the envelope is always there.
 | `policy` | 2 | The policy files break a rule or cannot be read |
 | `bootstrap` | 2 | The bootstrap script could not find the pinned version, get its release or use this Python |
 | `internal` | 3 | A bug, a broken install, a stdout that cannot be written, or a muster process that ended without an exit code of its own |
+
+When sections of a `check` could not run, `error` is that of the first one that gave the run its exit code; the `errors` of each section hold its own.
 
 `sections` is empty for `version`, and when the run failed before a section gave a result. A command other than `check` has one section, which has the name of the command.
 
