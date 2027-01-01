@@ -63,7 +63,6 @@ class Stream:
             off += STEP
 
     def close(self) -> int:
-        """Fill the last block; returns the size of the file."""
         self.out.write(b"\n" * (BLOCK - self.used))
         self.out.close()
         size = os.path.getsize(self.out.name)
@@ -78,7 +77,6 @@ def broken(oid: bytes) -> bytes:
 
 
 def unbare(raw: bytes, known: set[bytes]) -> bytes:
-    """A raw commit or tag whose header lines hold no id of known unbroken."""
     lines = raw.split(b"\n")
     for i, line in enumerate(lines):
         if not line:
@@ -97,7 +95,6 @@ def run_git(repo: str, *args: str, stdin: bytes = b"") -> bytes:
 
 
 def list_objects(repo: str) -> list[tuple[bytes, bytes]]:
-    """(type, id) of every object that a ref reaches."""
     ids = run_git(repo, "rev-list", "--objects", "--all", "--no-object-names")
     listing = run_git(repo, "cat-file", "--batch-check=%(objecttype) %(objectname)", stdin=ids)
     objects = []
@@ -136,7 +133,6 @@ def read_object(git: subprocess.Popen[bytes], kind: bytes, oid: bytes) -> bytes:
 
 
 def entries(raw: bytes, id_len: int) -> list[Entry]:
-    """(name, hex id, is a folder) of each entry of a raw tree object."""
     out, pos = [], 0
     while pos < len(raw):
         space = raw.index(b" ", pos)
@@ -151,7 +147,6 @@ def entries(raw: bytes, id_len: int) -> list[Entry]:
 
 
 def root_tree(kind: bytes, data: bytes, trees: dict[bytes, list[Entry]]) -> bytes | None:
-    """The tree of a commit, or the tree that a tag points at."""
     if kind == b"commit":
         m = re.match(rb"tree (" + OID + rb")\n", data)
         if not m or m.group(1) not in trees:
@@ -182,7 +177,6 @@ def complete_paths(roots: list[bytes], trees: dict[bytes, list[Entry]]) -> set[b
 
 
 def build(repo: str, out: Path) -> tuple[int, str]:
-    """Write the streams into out; returns their size and a summary."""
     objects = list_objects(repo)
     known = {oid for _, oid in objects}
     batch = ["git", "-C", repo, "cat-file", "--batch"]

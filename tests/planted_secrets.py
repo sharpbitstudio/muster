@@ -3,6 +3,7 @@
 
 import hashlib
 import json
+import runpy
 import subprocess
 import sys
 from pathlib import Path, PurePosixPath
@@ -10,7 +11,8 @@ from typing import NamedTuple
 
 from tests.test_check import IDENTITY
 from tests.test_cli import git_init
-from tools.object_streams import SLICE
+
+SLICE = runpy.run_path(str(Path(__file__).resolve().parents[1] / "tools" / "object_streams.py"))["SLICE"]
 
 
 class Case(NamedTuple):
