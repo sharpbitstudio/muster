@@ -2,7 +2,7 @@
 
 This is the entry point for anyone who changes this repository, whether a person or a coding agent.
 
-muster reads test reports after a test run and checks them against a testing policy ([POLICY.md](POLICY.md)). The project is pre-release: the tool is being built up to 0.1, and `docs/` arrive with 0.1.
+muster reads test reports after a test run and checks them against a testing policy ([POLICY.md](POLICY.md)). The project is pre-release: the tool is being built up to 0.1, and most of `docs/` arrives with 0.1.
 
 ## Code
 
@@ -16,7 +16,7 @@ muster reads test reports after a test run and checks them against a testing pol
 python -m unittest discover -s tests -t . -v
 ```
 
-The tests under `tests/` cover the tool in `src/muster/`, `bootstrap/muster.py`, `action.yml`, `action/main.py`, `tools/hygiene.py` and `tools/build_pyz.py`; they import `muster` from `src/` without an install.
+The tests under `tests/` cover the tool in `src/muster/`, `bootstrap/muster.py`, `action.yml`, `action/main.py`, `tools/hygiene.py`, `tools/build_pyz.py` and `tools/object_streams.py`; they import `muster` from `src/` without an install.
 
 `tests/test_package.py` runs muster end to end in child processes. `MUSTER_UNDER_TEST` names what they run, a folder or an archive, relative to the repository root; the default is `src`. To test the archive as it is released, build it and set the variable:
 
@@ -67,7 +67,7 @@ muster is released as one file, `muster.pyz`, pinned by its SHA-256. `python too
 
 CI runs four checks:
 
-- **gitleaks**, on every push and every pull request: over every fetched ref, every object and the working tree;
+- **gitleaks**, on every push and every pull request: over every fetched ref, every object and the working tree. Every object is scanned through streams that `tools/object_streams.py` writes; [docs/ci-secret-scan.md](docs/ci-secret-scan.md) describes them;
 - **hygiene**, `python tools/hygiene.py`, on every push and every pull request: over the tree and over the commits of the change; run it locally before committing, and with `--range origin/main..HEAD` before pushing;
 - **tests**, on every push and every pull request: the unit tests on Linux and Windows for each supported Python version from 3.11 on, and in the same jobs `python -I src policy`, `python -I src loc --fail-on-error` and `python -I src check --base origin/main` over muster's own profile, with the whole history checked out (`fetch-depth: 0`) for the merge base with `main`. Each of these jobs then builds the archive and runs `tests/test_package.py` over it, and the job `pyz` fails unless all ten combinations of system and Python version gave the same digest; its list of the combinations changes with the matrix. The job `smoke` runs the action of the checkout on Linux and Windows, with the Python of the runner, over a repository that `tests/smoke_repo.py` makes. The job `tests` passes only when every combination, `pyz` and `smoke` passed;
 - **identity**, on pushes to branches other than `main` and on pull requests from branches of this repository: every commit must carry the project's commit identity.
