@@ -35,6 +35,14 @@ jobs:
           printf '[extend]\nuseDefault = true\n' > "$RUNNER_TEMP/gitleaks.toml"
           echo "27630a96d6c55755cc37620f3933d5cab94b1eb78a726a32e11212972525d76e  $RUNNER_TEMP/gitleaks.toml" | sha256sum -c -
 
+      # A scan that finds nothing looks the same as one that can find nothing.
+      - name: gitleaks self-test (planted tokens)
+        run: |
+          python3 -B -m tests.planted_secrets make "$RUNNER_TEMP/planted"
+          rc=0
+          bash tools/scan_objects.sh "$RUNNER_TEMP/planted" "$RUNNER_TEMP/planted-scan" || rc=$?
+          python3 -B -m tests.planted_secrets verify "$RUNNER_TEMP/planted-scan/report.json" "$rc"
+
       # The checkout belongs to the runner user, not to the container user, so
       # git inside the container would refuse it as "dubious ownership". The
       # GIT_CONFIG_* variables mark only /repo as safe, in command scope.
@@ -70,31 +78,7 @@ jobs:
       # docs/ci-secret-scan.md describes the streams, the limits of this scan
       # and what to re-check after any bump of the gitleaks image.
       - name: gitleaks dir (every object, in streams)
-        run: |
-          set -o pipefail
-          objects="$RUNNER_TEMP/objects"
-          total="$RUNNER_TEMP/objects-bytes"
-          mkdir "$objects"
-          python3 -I tools/object_streams.py . "$objects" "$total"
-          log="$RUNNER_TEMP/gitleaks-objects.log"
-          rc=0
-          docker run --rm \
-            -v "$objects:/objects:ro" \
-            -v "$RUNNER_TEMP/gitleaks.toml:/config/gitleaks.toml:ro" \
-            "$GITLEAKS_IMAGE" dir /objects \
-            --config /config/gitleaks.toml \
-            --ignore-gitleaks-allow --redact --no-banner 2>&1 | tee "$log" || rc=$?
-          plain="$(sed 's/\x1b\[[0-9;]*m//g' "$log")"
-          if grep -Eq '^[^ ]+ (ERR|FTL) ' <<< "$plain"; then
-            echo "::error::gitleaks logged an error"
-            exit 1
-          fi
-          expected="$(cat "$total")"
-          if ! grep -Eq "^[^ ]+ INF scanned ~$expected bytes " <<< "$plain"; then
-            echo "::error::gitleaks did not scan every stream in full"
-            exit 1
-          fi
-          exit "$rc"
+        run: bash tools/scan_objects.sh . "$RUNNER_TEMP/objects"
 
       - name: gitleaks dir (working tree)
         run: |

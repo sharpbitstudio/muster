@@ -2,6 +2,8 @@
 
 The step "gitleaks dir (every object, in streams)" of the job `gitleaks` in `.github/workflows/ci.yml` scans every object that any ref reaches. `tools/object_streams.py` writes the objects into five files, the streams, and gitleaks scans the folder that holds them. Read this before you change the builder or the gitleaks image. What it says about gitleaks and its default config is about version 8.30.1.
 
+The step runs `bash tools/scan_objects.sh REPO WORK` from the root of the checkout: it makes the folder `WORK` (an absolute path, which docker mounts) for the streams, the log and `report.json`, runs the builder and then gitleaks. It ends with 0 without a finding and 9 with one; any other code is a failure of the scan itself. The report names the rule and the stream of each finding, with the secret redacted. [The self-test](#the-self-test) runs the same script first.
+
 The builder takes three arguments, `REPO OUT TOTAL`: the repository, an empty folder for the streams, and a file that gets the number of bytes of all streams.
 
 ## Why streams
@@ -101,7 +103,26 @@ The builder checks them by name instead (`PATH_ONLY`), over every name that a bl
 - A match of a rule that is anchored at the start or end of the text, with no alternative that takes a newline: every record ends in a newline and none starts a chunk. In the default config only `sidekiq-sensitive-url` is such a rule. It ends in `(?:[\/|\#|\?|:]|$)`, so a blob that ends in such a URL without a newline, held only in history or under a skipped path, is not found here. The history scan still sees one outside the skipped paths.
 - A credential across the folder names of a tree that a ref points at directly, without an annotated tag, when `git rev-list` gives another path for the object. The builder walks complete paths only from commits and annotated tags.
 
+## The self-test
+
+A scan that finds nothing looks the same as a scan that can find nothing. So the step "gitleaks self-test (planted tokens)" runs before every real scan. `tests/planted_secrets.py` makes a repository with three planted tokens, `tools/scan_objects.sh` scans it, and the step fails unless the scan ends with 9 and the report names each token by rule and by stream:
+
+| Planted | Rule | Stream | Why |
+|---|---|---|---|
+| a token across the offset 98857 (`SLICE`) of a longer blob | `github-pat` | `objects.txt` | only the overlap of the slices holds it whole |
+| a token in a blob that starts with `%PDF-1.7` | `gitlab-pat` | `objects.txt` | gitleaks skips the same bytes as a file of their own |
+| a Kubernetes `Secret` in a `*.yaml` under `node_modules/` | `kubernetes-secret-yaml` | `objects.yaml` | the rule needs the path, and a file scan skips that folder |
+
+The tokens are put together at run time, the same in every run, so no scanner finds one in the source.
+
+The self-test does not prove that:
+
+- a rule that is not among the three still works, nor the streams `objects.tf`, `objects.php` and `nuget.config`;
+- the lead block is there: all three tokens are found without it too, since a separator then starts each stream.
+
 ## After a bump of the gitleaks image
+
+A red self-test after a bump means that the scan is blind in that case, not that the case should go.
 
 Check again, in the source and the default config of the new version:
 
