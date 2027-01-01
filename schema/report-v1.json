@@ -1,0 +1,337 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "The JSON result of a muster run, version 1",
+  "description": "One document per run, on every exit code. Version 1 changes only by additions: ignore a key that is not described here. It describes the envelope, the common fields of a section, the flags and the data of the section tests; docs/json.md describes the data of the other sections.",
+  "type": "object",
+  "required": [
+    "schema_version",
+    "tool",
+    "command",
+    "commit",
+    "base",
+    "verdict",
+    "exit_code",
+    "error",
+    "sections",
+    "flags"
+  ],
+  "properties": {
+    "schema_version": {
+      "const": 1
+    },
+    "tool": {
+      "description": "What wrote the document.",
+      "type": "object",
+      "required": ["name", "version"],
+      "properties": {
+        "name": {
+          "description": "muster, or muster-bootstrap when the bootstrap script failed before muster ran or muster ended without a result. The list is closed in version 1.",
+          "type": "string",
+          "enum": ["muster", "muster-bootstrap"]
+        },
+        "version": {
+          "description": "The version of muster, or of the bootstrap script, which has its own numbers. Null only when a broken install does not tell its version.",
+          "type": ["string", "null"]
+        }
+      }
+    },
+    "command": {
+      "description": "The command word of the run. Null when the command line has no known command. Version 1 may add a command.",
+      "type": ["string", "null"]
+    },
+    "commit": {
+      "description": "The full object id of HEAD in the repository. The working tree may differ from it. Null for the command version, without a commit or git, and when the run ended before it looked.",
+      "type": ["string", "null"]
+    },
+    "base": {
+      "description": "The base of --base. Null without that option, and when the run ended before it looked.",
+      "type": ["object", "null"],
+      "required": ["ref", "commit"],
+      "properties": {
+        "ref": {
+          "description": "The ref as given on the command line.",
+          "type": "string"
+        },
+        "commit": {
+          "description": "The full object id of the merge base of the ref and HEAD, not of the ref itself. Null when none was found: then nothing was compared with the base.",
+          "type": ["string", "null"]
+        }
+      }
+    },
+    "verdict": {
+      "description": "error on exit code 2 or 3; else the worst verdict of the sections, in the order pass, not-evaluated, warn, fail, error, and pass without a section. It does not tell whether the run failed: exit_code does. The list is closed in version 1.",
+      "$ref": "#/$defs/verdict"
+    },
+    "exit_code": {
+      "description": "0: pass. 1: a violation in a strict section, or an input error in a strict section or under --fail-on-error. 2: a usage, configuration, policy or bootstrap error. 3: an internal error. The document belongs to a run only when this equals the exit code of its process.",
+      "type": "integer",
+      "enum": [0, 1, 2, 3]
+    },
+    "error": {
+      "description": "Why the run ended with exit code 2 or 3; null on 0 and 1, also when a section has the verdict error.",
+      "type": ["object", "null"],
+      "required": ["kind", "message"],
+      "properties": {
+        "kind": {
+          "description": "usage, config, policy, bootstrap or internal. Version 1 may add a kind: treat an unknown one by exit_code.",
+          "type": "string"
+        },
+        "message": {
+          "description": "Text for a person, which may change in any release.",
+          "type": "string"
+        }
+      }
+    },
+    "sections": {
+      "description": "The sections that ran, in the order they ran. Empty for the command version, and when the run failed before a section gave a result, for example on a usage error.",
+      "type": "array",
+      "items": {
+        "$ref": "#/$defs/section"
+      }
+    },
+    "flags": {
+      "description": "The flags of all sections, in the order of the sections.",
+      "type": "array",
+      "items": {
+        "$ref": "#/$defs/flag"
+      }
+    }
+  },
+  "$defs": {
+    "verdict": {
+      "type": "string",
+      "enum": ["pass", "not-evaluated", "warn", "fail", "error"]
+    },
+    "count": {
+      "type": "integer",
+      "minimum": 0
+    },
+    "countOrNull": {
+      "type": ["integer", "null"],
+      "minimum": 0
+    },
+    "section": {
+      "type": "object",
+      "required": [
+        "name",
+        "strict",
+        "violation",
+        "verdict",
+        "verdict_text",
+        "violations",
+        "errors",
+        "data"
+      ],
+      "properties": {
+        "name": {
+          "description": "The command that makes the same section on its own. Version 1 may add a section.",
+          "type": "string"
+        },
+        "strict": {
+          "description": "Whether a violation of this section makes the exit code 1.",
+          "type": "boolean"
+        },
+        "violation": {
+          "description": "Whether the section has a violation, strict or not. An input error of a strict section counts as one.",
+          "type": "boolean"
+        },
+        "verdict": {
+          "description": "The first rule that holds: error when errors is not empty or the section ended with exit code 2 or 3; not-evaluated when it could not judge; fail for a violation of a strict section; warn for any other violation or a warning; else pass. A strict section that is not-evaluated can have a violation, and then the exit code is 1. The list is closed in version 1.",
+          "$ref": "#/$defs/verdict"
+        },
+        "verdict_text": {
+          "description": "The verdict for a person; its wording may change in any release.",
+          "type": "string"
+        },
+        "violations": {
+          "description": "The text of each violation. It can be empty while violation is true: then errors has the reason.",
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "errors": {
+          "description": "The text of each input error, or the one error that stopped this section in a run of check.",
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "data": {
+          "description": "The measured values; the keys depend on name. Empty when the section was stopped by an error of its own. An invalid policy leaves it empty, or for the section policy with only the key changes.",
+          "type": "object"
+        }
+      },
+      "allOf": [
+        {
+          "if": {
+            "properties": {
+              "name": {
+                "const": "tests"
+              },
+              "data": {
+                "minProperties": 1
+              }
+            }
+          },
+          "then": {
+            "properties": {
+              "data": {
+                "$ref": "#/$defs/testsData"
+              }
+            }
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "name": {
+                "const": "coverage"
+              }
+            }
+          },
+          "then": {
+            "properties": {
+              "data": {
+                "$ref": "#/$defs/coverageData"
+              }
+            }
+          }
+        }
+      ]
+    },
+    "testsData": {
+      "description": "executed, skipped, failed and suites are null together: when no JUnit file was found, and when one could not be read.",
+      "type": "object",
+      "required": ["executed", "skipped", "failed", "suites", "baseline", "drop", "skip_markers_added"],
+      "properties": {
+        "executed": {
+          "description": "The test cases that were not skipped, failed ones included.",
+          "$ref": "#/$defs/countOrNull"
+        },
+        "skipped": {
+          "description": "The skipped test cases.",
+          "$ref": "#/$defs/countOrNull"
+        },
+        "failed": {
+          "description": "The test cases with a failure or an error that were not skipped.",
+          "$ref": "#/$defs/countOrNull"
+        },
+        "suites": {
+          "description": "The testsuite elements of the JUnit files, nested ones included.",
+          "$ref": "#/$defs/countOrNull"
+        },
+        "baseline": {
+          "description": "What --baseline gave. Null without that option, and when its file could not be used, which is an input error.",
+          "type": ["object", "null"],
+          "required": ["executed", "skipped", "commit", "source"],
+          "properties": {
+            "executed": {
+              "$ref": "#/$defs/count"
+            },
+            "skipped": {
+              "description": "Null when source is count.",
+              "$ref": "#/$defs/countOrNull"
+            },
+            "commit": {
+              "description": "The commit of the earlier document. Null when source is count, and when that document has none.",
+              "type": ["string", "null"]
+            },
+            "source": {
+              "description": "file for the document of an earlier run, count for a number. The list is closed in version 1.",
+              "type": "string",
+              "enum": ["file", "count"]
+            }
+          }
+        },
+        "drop": {
+          "description": "This run against the baseline; a rise of the executed tests is 0. Null without a usable baseline, and when a JUnit file could not be read. A run without any JUnit file counts as 0 executed tests.",
+          "type": ["object", "null"],
+          "required": ["executed", "skipped_rise"],
+          "properties": {
+            "executed": {
+              "description": "How many fewer tests were executed.",
+              "$ref": "#/$defs/count"
+            },
+            "skipped_rise": {
+              "description": "How many more tests were skipped. Null when the baseline is a count, and when this run has no JUnit file.",
+              "$ref": "#/$defs/countOrNull"
+            }
+          }
+        },
+        "skip_markers_added": {
+          "description": "The lines that the change since the merge base adds to test files and that match a skip pattern of their language, by path and line. Null, not empty, when nothing was looked for: without --base, without a merge base, or when git or a file failed.",
+          "type": ["array", "null"],
+          "items": {
+            "type": "object",
+            "required": ["path", "line", "text"],
+            "properties": {
+              "path": {
+                "description": "Relative to the repository root, with forward slashes.",
+                "type": "string"
+              },
+              "line": {
+                "description": "The line number in the working tree, from 1.",
+                "type": "integer",
+                "minimum": 1
+              },
+              "text": {
+                "description": "The whole line, with its indentation and without its line end.",
+                "type": "string"
+              }
+            }
+          }
+        }
+      }
+    },
+    "coverageData": {
+      "description": "Only the key delta is described here.",
+      "type": "object",
+      "properties": {
+        "delta": {
+          "description": "The gate on the changed lines of critical files. Absent without --base, and when the coverage report itself was not judged.",
+          "type": "object",
+          "required": ["evaluated"],
+          "properties": {
+            "evaluated": {
+              "description": "False when the change could not be computed, for example without a merge base: delta then has no other key, and a strict section has a violation.",
+              "type": "boolean"
+            }
+          }
+        }
+      }
+    },
+    "flag": {
+      "description": "A change that may weaken the policy or the tests, or a note. A flag itself changes no verdict and no exit code.",
+      "type": "object",
+      "required": ["id", "kind", "severity", "section", "path", "detail"],
+      "properties": {
+        "id": {
+          "description": "Unique in the document. Opaque: compare it as a whole, never take it apart.",
+          "type": "string"
+        },
+        "kind": {
+          "description": "One of the kinds in the table of docs/json.md. Version 1 may add a kind, never rename or remove one: treat an unknown one by severity.",
+          "type": "string"
+        },
+        "severity": {
+          "description": "Fixed for each kind. The list is closed in version 1.",
+          "type": "string",
+          "enum": ["weakening", "info"]
+        },
+        "section": {
+          "description": "The name of the section that made the flag.",
+          "type": "string"
+        },
+        "path": {
+          "description": "The file the flag is about, relative to the repository root, with forward slashes. Null for a flag about no file, and for one about a profile outside the repository.",
+          "type": ["string", "null"]
+        },
+        "detail": {
+          "description": "One line of text for a person, which may change in any release.",
+          "type": "string"
+        }
+      }
+    }
+  }
+}

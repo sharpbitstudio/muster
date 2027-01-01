@@ -78,7 +78,7 @@ The root element is `<testsuite>` or `<testsuites>`; suites may be nested. muste
 | one cannot be read, or has another root element | input error, no totals | input error | input error |
 | one has a bad `timestamp` or `time` | not noticed | input error | input error |
 
-`tests --baseline` compares with an earlier run: either a number of executed tests, or the JSON envelope that an earlier `tests` or `check` run wrote with `--json-out`. A drop of the executed tests and a rise of the skipped ones are flagged, never a violation. A baseline file that is missing or holds no counts is an input error.
+`tests --baseline` compares with an earlier run: either a number of executed tests, or the [JSON envelope](json.md) that an earlier `tests` or `check` run wrote with `--json-out`. A drop of the executed tests and a rise of the skipped ones are flagged, never a violation. A baseline file that is missing or holds no counts is an input error.
 
 ## PIT XML
 
