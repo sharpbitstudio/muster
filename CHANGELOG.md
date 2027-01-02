@@ -2,12 +2,12 @@
 
 What each release of muster brings to its users, the newest first.
 
-## 0.1.0 - 2027-01-01
+## 0.1.0 - 2027-01-02
 
 The first release. muster reads the reports of a test run and checks them against the [testing policy](POLICY.md).
 
 - **Policy:** every source file is in a critical zone or in a standard package, as [the profile](docs/config.md) and its policy files say. With `--base`, changes that weaken the policy are flagged.
-- **Coverage** from JaCoCo XML: a floor for all code and a threshold for the changed lines of critical files.
+- **Coverage** from JaCoCo XML: a floor for all code in the report and a threshold for the changed lines of the critical files in it.
 - **Test results** from JUnit XML: the duration of the run, fewer executed tests than before, and added skip markers.
 - **Mutants** from PIT XML: the test strength of the files that the profile lists. [docs/adapters.md](docs/adapters.md) describes all reports.
 - **Lines of code:** the ratio of test code to production code, and a budget for the test lines that a change adds.

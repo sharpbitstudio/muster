@@ -9,7 +9,7 @@ The profile is one TOML file, by default `muster.toml` in the root of the reposi
 - `--repo` and `--config` come before the command: `python -I tools/muster.py --config other.toml check`.
 - The files that other options name, such as `--json-out`, `--summary-file` and `--baseline`, are relative to the working directory.
 
-The profile is UTF-8. A profile that is missing or is no valid TOML, an unknown key at any level, a value of the wrong type and a value out of range all end the run with [exit code 2](exit-codes.md#exit-code-2); the message names the key. No key is required by the profile itself: [each command names the keys it needs](#the-keys-each-command-needs).
+The profile is UTF-8. For every command but `version`, a profile that is missing or is no valid TOML, an unknown key at any level, a value of the wrong type and a value out of range all end the run with [exit code 2](exit-codes.md#exit-code-2); the message names the key. No key is required by the profile itself: [each command names the keys it needs](#the-keys-each-command-needs).
 
 ## Paths
 
@@ -103,12 +103,14 @@ The thresholds are those of [point 4 of POLICY.md](../POLICY.md#4-a-global-floor
 |---|---|---|---|
 | `coverage.format` | string | `"jacoco"` | The format of the report; there is no other. |
 | `coverage.report` | path | none | The [JaCoCo XML](adapters.md#jacoco-xml). |
-| `coverage.floor.line` | fraction | `0.80` | The least line coverage of all source files together. |
-| `coverage.floor.branch` | fraction | `0.65` | The least branch coverage of all source files together. |
-| `coverage.delta.line` | fraction | `0.80` | The least line coverage of the changed lines in critical files. |
-| `coverage.delta.branch` | fraction | `0.80` | The least branch coverage of the changed lines in critical files. |
+| `coverage.floor.line` | fraction | `0.80` | The least line coverage of all source files that the report has, together. |
+| `coverage.floor.branch` | fraction | `0.65` | The least branch coverage of all source files that the report has, together. |
+| `coverage.delta.line` | fraction | `0.80` | The least line coverage of the changed lines in the critical files that the report has. |
+| `coverage.delta.branch` | fraction | `0.80` | The least branch coverage of the changed lines in the critical files that the report has. |
 | `coverage.full_run_suites[].name` | string, required | none | The name of a test suite, as in the JUnit XML, that runs only in a full test run. Without a result of it in the measured run, coverage is not evaluated. |
 | `coverage.full_run_suites[].file` | path, required | none | The source file of that suite. It must exist, so that a renamed suite is noticed. |
+
+A changed critical file without an exemption that the report does not have only gives a warning, also when the section is strict, and is listed in [`delta.no_data`](json.md#coverage) of the JSON result. It need not be a gap: JaCoCo leaves out a file without executable code, such as an interface with only abstract methods.
 
 ### `[tests]`
 
@@ -165,7 +167,7 @@ The thresholds are those of [point 6 of POLICY.md](../POLICY.md#6-mutation-testi
 
 - `mutation.target` must not be below `mutation.threshold`, and the defaults count here too.
 - `mutation.tool_versions.keys` needs `mutation.tool_versions.file`. A key is not empty and is listed once.
-- Only `mutation-diff` reads the known variation. An entry is listed once, and it is a tolerance only when it names exactly one mutant.
+- Only `mutation-diff` tolerates a known variation. An entry is listed once, and it is a tolerance only when it names exactly one mutant and a test that killed that mutant is present in the run of `--junit-after`.
 
 ### `[[language]]`
 
@@ -210,12 +212,12 @@ A key that a command needs and the profile does not set is exit code 2. In a `ch
 
 | Command | Keys |
 |---|---|
-| `policy` | `source.roots`, `source.include`, `zones.base`, `zones.critical`, `zones.standard`; `mutation.own_test` with `mutation.targets`; `policy.snapshot` for `--snapshot` without a file |
+| `policy` | `source.roots`, `source.include`, `zones.base`, `zones.critical`, `zones.standard`; `mutation.own_test` and `source.tests` with `mutation.targets`; `policy.snapshot` for `--snapshot` without a file |
 | `coverage` | those of `policy`, `coverage.report`, `policy.snapshot`; `tests.results` with `coverage.full_run_suites` |
 | `duration` | `tests.results`; `duration.task_json` unless the source is `junit-span` |
 | `loc` | `source.roots`, `source.include` |
 | `tests` | `tests.results`; `source.tests` and `source.include` with `--base` |
-| `mutation` | those of `policy`, `mutation.report`, `mutation.targets`, `mutation.own_test`, `policy.snapshot` |
+| `mutation` | those of `policy`, `mutation.report`, `mutation.targets`, `mutation.own_test`, `source.tests`, `policy.snapshot` |
 | `check` | `check.sections`, those of `policy`, and those of each section |
 | `coverage-diff` | those of `policy` |
 | `mutation-diff` | `source.roots` |

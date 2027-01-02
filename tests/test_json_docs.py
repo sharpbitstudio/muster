@@ -29,7 +29,7 @@ TYPES = {
 }
 KEYWORDS = {
     "$schema", "$defs", "$ref", "title", "description", "type", "const", "enum", "minimum", "required",
-    "properties", "items", "allOf", "if", "then",
+    "properties", "items", "allOf", "anyOf", "if", "then",
 }  # fmt: skip
 GONE = object()
 
@@ -69,6 +69,8 @@ def problems(value, schema: dict = SCHEMA, at: str = "$") -> list[str]:
             found += problems(item, schema["items"], f"{at}[]")
     for rule in schema.get("allOf", []):
         found += problems(value, rule, at)
+    if "anyOf" in schema and all(problems(value, rule, at) for rule in schema["anyOf"]):
+        found.append(f"{at}: fits no rule of anyOf")
     if "if" in schema and not problems(value, schema["if"], at):
         found += problems(value, schema["then"], at)
     return found
@@ -76,7 +78,8 @@ def problems(value, schema: dict = SCHEMA, at: str = "$") -> list[str]:
 
 def subschemas(schema: dict):
     yield schema
-    parts = [*schema.get("properties", {}).values(), *schema.get("$defs", {}).values(), *schema.get("allOf", [])]
+    parts = [*schema.get("properties", {}).values(), *schema.get("$defs", {}).values()]
+    parts += [*schema.get("allOf", []), *schema.get("anyOf", [])]
     for part in parts + [schema[key] for key in ("items", "if", "then") if key in schema]:
         yield from subschemas(part)
 
@@ -225,6 +228,7 @@ class EnvelopeTest(unittest.TestCase):
             (("flags", 0, "severity"), "high"),
             (("sections", "coverage", "data", "delta", "evaluated"), None),
             (("sections", "tests", "errors"), "broken"),
+            (("sections", "tests", "data", "executed"), GONE),
             (("sections", "tests", "data", "failed"), GONE),
             (("sections", "tests", "data", "executed"), -1),
             (("sections", "tests", "data", "drop", "executed"), None),
@@ -250,7 +254,7 @@ class SchemaTest(unittest.TestCase):
         for schema in subschemas(SCHEMA):
             with self.subTest(schema=schema):
                 self.assertLessEqual(schema.keys(), KEYWORDS)
-                if "properties" in schema:  # the condition on the data of tests has only `required`
+                if "properties" in schema:  # the conditions on the data of tests have only `required`
                     self.assertLessEqual(set(schema.get("required", [])), schema["properties"].keys())
 
     def test_unknown_keyword(self):

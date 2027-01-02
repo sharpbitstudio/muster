@@ -170,7 +170,15 @@
                 "const": "tests"
               },
               "data": {
-                "required": ["executed"]
+                "anyOf": [
+                  {"required": ["executed"]},
+                  {"required": ["skipped"]},
+                  {"required": ["failed"]},
+                  {"required": ["suites"]},
+                  {"required": ["baseline"]},
+                  {"required": ["drop"]},
+                  {"required": ["skip_markers_added"]}
+                ]
               }
             }
           },
