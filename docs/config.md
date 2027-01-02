@@ -6,7 +6,7 @@ The profile is one TOML file, by default `muster.toml` in the root of the reposi
 
 - The repository root is the folder that `--repo DIR` names. Without `--repo` it is the top level of the git repository around the working directory, and without one the working directory itself.
 - The profile is `muster.toml` in that root. `--config FILE` names another one; a relative `FILE` is relative to the repository root, not to the working directory.
-- `--repo` and `--config` come before the command: `muster --config other.toml check`.
+- `--repo` and `--config` come before the command: `python -I tools/muster.py --config other.toml check`.
 - The files that other options name, such as `--json-out`, `--summary-file` and `--baseline`, are relative to the working directory.
 
 The profile is UTF-8. A profile that is missing or is no valid TOML, an unknown key at any level, a value of the wrong type and a value out of range all end the run with [exit code 2](exit-codes.md#exit-code-2); the message names the key. No key is required by the profile itself: [each command names the keys it needs](#the-keys-each-command-needs).
@@ -36,7 +36,7 @@ A glob of the profile matches the whole path of a file, relative to the reposito
 - `{a,b}` is a choice. Choices cannot be nested, and one glob has at most 1024 alternatives.
 - Every other character stands for itself, `?` and `[` too.
 
-A malformed glob is exit code 2. A glob that matches nothing is no error, but without any source file left `policy` and `loc` exit with code 2.
+A malformed glob is exit code 2. A glob that matches nothing is no error, but `policy` exits with code 2 when no source file is left, and `loc` when no counted file of the production code is: there `source.generated` and `loc.exclude` leave files out, `source.exclude` does not.
 
 The policy files have a stricter grammar:
 
@@ -314,7 +314,7 @@ results = "build/test-results/test/TEST-*.xml"
 [duration]
 source    = "task-json"
 task_json = "build/muster/task.json"
-task      = ":test"
+task      = ":app:test"
 warn_s    = 240
 error_s   = 300
 

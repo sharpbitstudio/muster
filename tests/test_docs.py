@@ -19,7 +19,6 @@ def read(name: str) -> str:
 
 
 def rows(name: str, first: str) -> list[list[str]]:
-    """The cells of every row of the tables of a document whose first heading cell is `first`."""
     tables = re.findall(rf"^\| {first} \|.*\n\|[-|]+\n((?:\|.*\n)+)", read(name), re.M)
     return [[cell.strip() for cell in row.strip("|").split("|")] for table in tables for row in table.splitlines()]
 

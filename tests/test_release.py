@@ -25,7 +25,6 @@ LOG, PYZ, SUM = "CHANGELOG.md", "dist/muster.pyz", "dist/muster.pyz.sha256"
 
 class CheckReleaseTest(unittest.TestCase):
     def check(self, version: str, sha256: str, source: str, files: dict[str, str | None]) -> tuple[int, list[str]]:
-        """Run over a tree that is right but for `files`, where None leaves a file out."""
         tree = {LOG: f"# Changes\n\n## {version} - 2027-01-02\n", PYZ: ARCHIVE.decode(), SUM: f"{DIGEST}  muster.pyz\n"}
         out = io.StringIO()
         with tempfile.TemporaryDirectory() as folder:

@@ -1,5 +1,3 @@
-"""The JSON envelopes that muster writes, against schema/report-v1.json and the tables of docs/json.md."""
-
 import contextlib
 import copy
 import io
@@ -30,8 +28,8 @@ TYPES = {
     "null": lambda value: value is None,
 }
 KEYWORDS = {
-    "$schema", "$defs", "$ref", "title", "description", "type", "const", "enum", "minimum", "minProperties",
-    "required", "properties", "items", "allOf", "if", "then",
+    "$schema", "$defs", "$ref", "title", "description", "type", "const", "enum", "minimum", "required",
+    "properties", "items", "allOf", "if", "then",
 }  # fmt: skip
 GONE = object()
 
@@ -50,7 +48,6 @@ def same(first, second) -> bool:
 
 
 def problems(value, schema: dict = SCHEMA, at: str = "$") -> list[str]:
-    """Where and why `value` breaks the schema; a keyword that is not in KEYWORDS is a ValueError."""
     if schema.keys() - KEYWORDS:
         raise ValueError(f"{at}: unknown keywords {sorted(schema.keys() - KEYWORDS)}")
     found = problems(value, referred(schema), at) if "$ref" in schema else []
@@ -63,8 +60,6 @@ def problems(value, schema: dict = SCHEMA, at: str = "$") -> list[str]:
     if "minimum" in schema and TYPES["integer"](value) and value < schema["minimum"]:
         found.append(f"{at}: below {schema['minimum']}")
     if isinstance(value, dict):
-        if len(value) < schema.get("minProperties", 0):
-            found.append(f"{at}: too few keys")
         found += [f"{at}.{name}: missing" for name in schema.get("required", []) if name not in value]
         for name, part in schema.get("properties", {}).items():
             if name in value:
@@ -87,7 +82,6 @@ def subschemas(schema: dict):
 
 
 def nullable(schema: dict, at: str = "$"):
-    """Each place where the schema allows null."""
     if "$ref" in schema:
         yield from nullable(referred(schema), at)
     if "null" in types(schema):
@@ -112,7 +106,6 @@ def places(value, at: str = "$"):
 
 
 def table(heading: str) -> list[list[str]]:
-    """The rows of the first table under a heading of the document, without the backticks."""
     lines = DOCUMENT.split(f"\n### {heading}\n")[1].splitlines()
     first = next(nr for nr, line in enumerate(lines) if line.startswith("|"))
     rows = itertools.takewhile(lambda line: line.startswith("|"), lines[first + 2 :])
@@ -120,8 +113,6 @@ def table(heading: str) -> list[list[str]]:
 
 
 class Runs(CheckCase):
-    """One repository in which collect() runs every command, as good as it is and then broken."""
-
     def envelope(self, *argv: str, main=None) -> None:
         out = io.StringIO()
         if main is None:
@@ -197,6 +188,11 @@ class EnvelopeTest(unittest.TestCase):
                 self.assertEqual((problems(env), env["exit_code"]), ([], code))
         self.assertEqual({code for _, code, _ in self.runs}, {0, 1, 2, 3})
 
+    def test_stopped_section_with_an_unknown_key(self):
+        sections = [section for _, _, env in self.runs for section in env["sections"]]
+        stopped = next(section for section in sections if section["name"] == "tests" and not section["data"])
+        self.assertEqual(problems(stopped | {"data": {"later": 1}}, SCHEMA["$defs"]["section"]), [])
+
     def test_null_is_allowed_only_where_it_is_written(self):
         seen = defaultdict(set)
         for _, _, env in self.runs:
@@ -254,7 +250,8 @@ class SchemaTest(unittest.TestCase):
         for schema in subschemas(SCHEMA):
             with self.subTest(schema=schema):
                 self.assertLessEqual(schema.keys(), KEYWORDS)
-                self.assertLessEqual(set(schema.get("required", [])), schema.get("properties", {}).keys())
+                if "properties" in schema:  # the condition on the data of tests has only `required`
+                    self.assertLessEqual(set(schema.get("required", [])), schema["properties"].keys())
 
     def test_unknown_keyword(self):
         with self.assertRaises(ValueError):
