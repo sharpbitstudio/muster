@@ -26,7 +26,7 @@ An earlier result is here any JSON object with an integer `schema_version` and t
 muster can refuse only the files that it knows, and overwrites FILE in these two cases:
 
 - FILE is a JUnit file that `tests.results` matches, and the command is `version`, or the command line or the profile is not valid.
-- FILE is named only by the profile, or is under one of its folders, and the profile is missing or no valid TOML.
+- FILE is named only by the profile, or is under one of its folders, and the profile is missing or no valid TOML, or the entry of `source.roots` or `source.tests` for that folder is not valid.
 
 ## When a document is valid
 
@@ -37,7 +37,7 @@ A file can be left from an earlier run. So:
 
 The second rule alone is not enough, since an old document can have the same exit code.
 
-Decide by `exit_code` whether the run failed, not by `verdict`. An input error in a section that is not strict gives the verdict `error` and exit code 0, and a strict section that is `not-evaluated` can give exit code 1.
+Decide by `exit_code` whether the run failed, not by `verdict`. An input error in a section that is not strict gives the verdict `error` and, without `--fail-on-error`, exit code 0, and a strict section that is `not-evaluated` can give exit code 1.
 
 ## The envelope
 
@@ -187,7 +187,7 @@ A key is always there unless its row says otherwise.
 | `mutation_targets` | integer or null | The number of mutation targets. Null when the profile names no list of them |
 | `changes` | object or null | The policy against the merge base. Null without `--base` |
 
-`changes` has these keys: `ref` and `commit`, as in `base`; `evaluated`, whether the policies could be compared; `reason`, why not, or null; `weakening` and `info`, the number of flags of each severity. When `evaluated` is false, the numbers cover only changed policy files, so 0 does not mean that nothing changed.
+`changes` has these keys: `ref` and `commit`, as in `base`; `evaluated`, whether the policies could be compared; `reason`, why not, or null; `weakening` and `info`, the number of flags of each severity from this comparison, so without `tool-version-skew`. When `evaluated` is false, the numbers cover only changed policy files, so 0 does not mean that nothing changed.
 
 ### `coverage`
 
@@ -199,9 +199,9 @@ A key is always there unless its row says otherwise.
 | `excluded` | object | The files of the report that are under a source root but not classified: their `count` and, in `paths`, the first 10. Absent when the report is missing or cannot be read |
 | `unresolved` | object | The files of the report that are under no source root: their `count` and, in `names`, the first 10. Absent when `excluded` is |
 | `reasons` | array of strings | Why the report was not judged. Only with the outcome `not-evaluated` |
-| `global` | object | The counters of all files |
-| `critical` | object | The counters of the files in critical zones |
-| `standard` | object | The counters of the files in standard packages |
+| `global` | object | The counters of all source files that the report has |
+| `critical` | object | The counters of those in critical zones |
+| `standard` | object | The counters of those in standard packages |
 | `zones` | object | The counters of each critical zone that has a file in the report, by the name of the zone |
 | `floor_ok` | boolean | Whether `global` reaches the floor |
 | `exemptions` | object | Paths of exempt files: `active`, and `expiring` for those of them that end within 7 days. `expired` is always empty, since an expired exemption makes the policy invalid |
@@ -218,13 +218,13 @@ Counters are `{"files", "line", "branch"}`, where `line` and `branch` are pairs 
 | `source` | string | `git` |
 | `line`, `branch` | pair | `[missed, covered]` over the changed lines of all `files` |
 | `fails` | array of strings | The thresholds that were missed, as text |
-| `files` | array | For each changed critical file with coverage data: `path`, `zone`, `changed` (the number of changed lines), the pairs `line` and `branch`, and `note`, a text that may be empty |
+| `files` | array | For each changed critical file with coverage data and without an exemption: `path`, `zone`, `changed` (the number of changed lines), the pairs `line` and `branch`, and `note`, a text that may be empty |
 | `uncovered` | object | By path, texts that name the changed lines without coverage and those with missed branches |
-| `no_data` | array of strings | Changed critical files that the report does not have |
+| `no_data` | array of strings | Changed critical files without an exemption that the report does not have. They [only give a warning](config.md#coverage), also in a strict section |
 | `exempt` | array of strings | Changed critical files with an exemption |
 | `standard_files` | integer | The number of changed standard files, which have no delta gate |
 | `unclassified` | array | Always empty |
-| `untracked` | array of strings | The classified files that git does not track. Every line of a critical one counts as changed |
+| `untracked` | array of strings | The classified files that git does not track. Every line of a critical one without an exemption counts as changed |
 
 ### `duration`
 
@@ -243,7 +243,7 @@ Counters are `{"files", "line", "branch"}`, where `line` and `branch` are pairs 
 | `groups` | object | For each of `main`, `test` and `test-support`: `files` and `loc`, the lines without blank and comment lines |
 | `test_ratio` | number or null | `loc` of `test` over `loc` of `main`. Null when `main` has none |
 | `all_ratio` | number or null | The same for `test` and `test-support` together |
-| `change` | object or null | For each group the pair `[added, deleted]` of raw lines since the merge base. Null without `--base`, without a merge base and when git failed |
+| `change` | object or null | For each group the pair `[added, deleted]` of raw lines since the merge base. Null without `--base`, without a merge base and when git failed or an untracked file could not be read |
 | `budget` | object or null | The test budget of the change. Null when `change` is |
 | `uncounted` | object | The number of files that have no language and were not counted, by extension |
 
@@ -272,7 +272,7 @@ The four totals are null together: when there is no JUnit file, and when one of 
 | `outcome` | string | `pass`, `below` (the threshold) or `error` |
 | `thresholds` | object | The fractions `threshold` and `target` |
 | `totals` | object | The counters of all mutants |
-| `statuses` | object | The number of mutants of each status, named as in the report |
+| `statuses` | object | The number of mutants of each status, named as in the report; `?` for a missing or empty status |
 | `mutators` | object | The number of mutants of each mutator |
 | `files` | object | By path, the counters of each mutation target and each other mutated file under a source root, with `notes`, an array of texts |
 | `classes` | object | The counters of each mutated class |
@@ -307,7 +307,7 @@ Each of `files` has: `path`; `unresolved`, true when the file is under no source
 
 | Key | Type | Meaning |
 |---|---|---|
-| `outcome` | string | `pass`, `known-variation` (every lost mutant is one that the profile lists, which also passes), `warn`, `not-comparable` or `error`. With `error` there is no other key |
+| `outcome` | string | `pass`, `known-variation` (every lost mutant is one that the profile lists and that has a killing test present in the run of `--junit-after`, which also passes), `warn`, `not-comparable` or `error`. With `error` there is no other key |
 | `totals` | object | For `before` and `after`, the counters as in `mutation` |
 | `files` | object | By path, `before` and `after` with the counters of each file whose `total`, `covered` or `detected` changed |
 | `unresolved` | object | The same for files under no source root, by the name in the report |
@@ -318,7 +318,7 @@ Each of `files` has: `path`; `unresolved`, true when the file is under no source
 | `empty` | array of strings | Which of `before` and `after` is a report without a mutant |
 | `known_variation_ambiguous` | array | The entries of `[[mutation.known_variation]]` that name more than one mutant and so excuse none: `class`, `method`, `line`, `mutator` and `matches`, the number of mutants |
 
-Each of `lost` has: `mutant`; `status`, the pair of the statuses before and after; `killing_tests`, as the first report names them; `known_variation`, whether the profile excuses it; and `killing_test_after`, which is `present`, `deleted`, `unresolved`, `no killing test recorded` or, without `--junit-after`, `not checked`.
+Each of `lost` has: `mutant`; `status`, the pair of the statuses before and after; `killing_tests`, as the first report names them; `known_variation`, whether the profile excuses it, which needs a `killing_test_after` of `present`; and `killing_test_after`, which is `present`, `deleted`, `unresolved`, `no killing test recorded` or, without `--junit-after`, `not checked`.
 
 ## Flags
 
@@ -351,7 +351,7 @@ The flags are in the order of `sections`.
 | `full-run-suite-removed` | weakening | The profile no longer names a suite that proves a full test run |
 | `skip-pattern-removed` | weakening | A language of the profile lost a skip pattern |
 | `section-removed` | weakening | `check.sections` lost a section |
-| `known-variation-added` | weakening | The profile excuses one more mutant |
+| `known-variation-added` | weakening | The profile has a new entry of known variation, whether it matches a mutant or not |
 | `tool-checksum-changed` | weakening | The pinned checksum of muster is gone, or differs while the version is the same or was removed |
 | `policy-file-changed` | info | The profile or a policy file has changed lines |
 | `mutation-target-added` | info | A file is a new mutation target |
@@ -374,7 +374,7 @@ The flags are in the order of `sections`.
 - `commit`, a string or null, which is copied to `data.baseline.commit`;
 - of the one section with the name `tests`, `data.executed` and `data.skipped`, which must be integers and not null.
 
-So the document must come from `tests` or from a `check` that ran the section `tests`. Its exit code and its verdicts do not matter. A file that does not fit is an input error of the section `tests`, which still reports its own totals.
+So the document must come from `tests` or from a `check` that ran the section `tests`. Its exit code and its verdicts do not matter. A file that does not fit is an input error of the section `tests`, which still reports its own totals. A value of only digits is a count, so give a file with such a name as `./123`.
 
 Keep the file of the baseline and the one of `--json-out` apart: muster refuses to overwrite its own baseline, with exit code 2.
 

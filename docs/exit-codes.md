@@ -33,17 +33,17 @@ What each section can find:
 | `tests` | none | a JUnit file or the baseline cannot be used |
 | `mutation` | test strength below `mutation.threshold` | the PIT report is missing or cannot be read, does not fit the mutation targets, or has no mutant that a test reaches |
 | `coverage-diff` | a critical file lost a covered line or more than one covered branch | one of the files of the options is missing or cannot be read |
-| `mutation-diff` | a lost mutant that is no known variation | the same |
+| `mutation-diff` | a lost mutant that does not pass as [known variation](config.md#mutation) | the same |
 
-Except for `coverage-diff` and `mutation-diff`, a missing JaCoCo report and missing JUnit results are no input errors: at most the section has no verdict. [adapters.md](adapters.md) has the details for each report. Changes of the policy, a change over the test budget, fewer executed tests and added skip markers are only flagged, also when strict; the decision is made in review ([POLICY.md](../POLICY.md)).
+Except for `coverage-diff` and `mutation-diff`, a missing JaCoCo report and missing JUnit results are no input errors: at most the section has no verdict. [adapters.md](adapters.md) has the details for each report. Changes of the policy, a change over the test budget, fewer executed tests and added skip markers are only flagged, also when strict; the decision is made in review ([POLICY.md](../POLICY.md)). A changed critical file that the JaCoCo report does not have is [only a warning](config.md#coverage), also when strict.
 
 ## Exit code 2
 
 - The command line: an unknown command or option, options that do not go together, an empty file name or ref.
-- The profile: missing, not valid, or without a key that the command needs ([config.md](config.md)).
+- The profile, for every command but `version`: missing, not valid, or without a key that the command needs ([config.md](config.md)).
 - The policy: a policy file is missing or breaks a rule, a source file is not classified, an exemption has expired. `policy`, `coverage`, `mutation`, `coverage-diff` and `check` check this; `duration`, `loc`, `tests` and `mutation-diff` do not read the policy files.
 - The reports: a source file that is found under two folders of `source.roots`.
-- The outputs: the file of `--json-out`, the summary, the snapshot or `--zones-out` cannot be written, or it is the profile, an input, another output, or a file under a source or a test folder. With `--base`, for `policy` and `check`, the profile at the merge base, its [policy files](config.md#the-policy-files) and its source and test folders count too, but not the reports it names. On such a clash nothing is removed or written.
+- The outputs: the file of `--json-out`, the summary, the snapshot or `--zones-out` cannot be written, or it is the profile, an input, another output, or a file under a source or a test folder. With `--base`, for `policy` and `check`, the profile at the merge base, its [policy files](config.md#the-policy-files) and its source and test folders count too while they are still there, but not the reports it names. On such a clash nothing is removed or written.
 
 ## A base that cannot be resolved
 
@@ -73,7 +73,7 @@ An invalid policy ends the run with exit code 2 before any other section, whiche
 
 `check` ends with one line that says how the run ended: `muster: PASSED` on exit code 0, and `muster: FAILED` on any other. It is the last line of stdout in text mode, and the last paragraph of the summary in both modes, also when the summary [was cut](config.md#output).
 
-`muster: PASSED` means that the exit code is 0, not that every section had a verdict. Without strict sections, a run with warnings and input errors passes too.
+`muster: PASSED` means that the exit code is 0, not that every section had a verdict. Without strict sections and without `--fail-on-error`, a run with warnings and input errors passes too.
 
 There is no final line
 
