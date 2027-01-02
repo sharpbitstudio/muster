@@ -211,8 +211,12 @@ jobs:
 
           ${fence}sh
           sha256sum -c muster.pyz.sha256
-          gh attestation verify muster.pyz --repo $GITHUB_REPOSITORY --bundle muster.pyz.sigstore.json
-          gh attestation verify muster.pyz --repo $GITHUB_REPOSITORY
+          gh attestation verify muster.pyz --repo $GITHUB_REPOSITORY --bundle muster.pyz.sigstore.json \\
+            --signer-workflow $GITHUB_REPOSITORY/.github/workflows/release.yml \\
+            --source-ref refs/heads/main --source-digest $GITHUB_SHA
+          gh attestation verify muster.pyz --repo $GITHUB_REPOSITORY \\
+            --signer-workflow $GITHUB_REPOSITORY/.github/workflows/release.yml \\
+            --source-ref refs/heads/main --source-digest $GITHUB_SHA
           $fence
           EOF
           prerelease=()
@@ -227,6 +231,7 @@ jobs:
       - name: The draft is complete
         env:
           GH_TOKEN: ${{ github.token }}
+          GIT_TERMINAL_PROMPT: "0"
         run: |
           set -eu
           {
@@ -239,19 +244,37 @@ jobs:
           } > "$RUNNER_TEMP/expected"
           # The list can lag behind the upload for a moment.
           for pause in 5 10 20 0; do
-            if ! gh api --paginate "repos/$GITHUB_REPOSITORY/releases?per_page=100" --jq '
+            found=unread
+            if gh api --paginate "repos/$GITHUB_REPOSITORY/releases?per_page=100" --jq '
               .[] | select(.tag_name == env.TAG)
               | "draft: \(.draft), commit: \(.target_commitish)",
                 (.assets | sort_by(.name)[] | "\(.name): \(.state), \(.digest // "no digest")")
               ' > "$RUNNER_TEMP/listed"; then
-              echo "::error::cannot read the draft of $TAG; delete it by hand before the next run"
-              exit 1
-            fi
-            if cmp -s "$RUNNER_TEMP/expected" "$RUNNER_TEMP/listed"; then
-              exit 0
+              found=different
+              if cmp -s "$RUNNER_TEMP/expected" "$RUNNER_TEMP/listed"; then
+                found=expected
+                break
+              fi
             fi
             sleep "$pause"
           done
-          diff "$RUNNER_TEMP/expected" "$RUNNER_TEMP/listed" || true
-          echo "::error::the draft of $TAG is not as expected (<), the API lists (>); delete it by hand before the next run"
-          exit 1
+          if [ "$found" = unread ]; then
+            echo "::error::cannot read the draft of $TAG; delete it by hand before the next run"
+            exit 1
+          fi
+          if [ "$found" = different ]; then
+            diff "$RUNNER_TEMP/expected" "$RUNNER_TEMP/listed" || true
+            echo "::error::the draft of $TAG is not as expected (<), the API lists (>); delete it by hand before the next run"
+            exit 1
+          fi
+          # When the draft is published, GitHub keeps a tag that exists and ignores the commit of the draft.
+          rc=0
+          git ls-remote --exit-code "$GITHUB_SERVER_URL/$GITHUB_REPOSITORY" "refs/tags/$TAG" || rc=$?
+          if [ "$rc" -eq 0 ]; then
+            echo "::error::the tag $TAG exists now; delete the draft by hand before the next run"
+            exit 1
+          fi
+          if [ "$rc" -ne 2 ]; then
+            echo "::error::cannot read the tags: git ended with exit code $rc; delete the draft of $TAG by hand before the next run"
+            exit 1
+          fi

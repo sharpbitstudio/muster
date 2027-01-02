@@ -67,7 +67,7 @@ An empty input counts as left out. What `strict` and `fail-on-error` change is i
 Two kinds of errors, both with exit code 2:
 
 - An input that does not go with the command, such as `skip` with `loc`, is an error of muster: it is an annotation and, for every command but `version`, a line in the summary.
-- An error of the Action itself is only an annotation and not in the summary: a `command` it does not know, a `snapshot` or `fail-on-error` other than `true` and `false`, a control character in an input, a working directory that does not exist, a runner without Python 3.11 or newer.
+- An error of the Action itself is an annotation and, with `json-out`, in that file, [two cases](json.md#how-to-get-it) aside, but not in the summary: a `command` it does not know, a `snapshot` or `fail-on-error` other than `true` and `false`, a control character in an input, a working directory that does not exist, a runner without Python 3.11 or newer.
 
 `coverage-diff` and `mutation-diff` compare the reports of two runs and are not commands of the Action. Run them with the bootstrap or the archive.
 
@@ -117,7 +117,7 @@ The SHA-256 is checked on every run, before anything of the archive runs, and no
 
 A download may take 120 seconds in all and 30 seconds for each wait on the network, and have at most 20 MiB. There is no retry.
 
-With `--json-out` and `--format json`, these errors come as the JSON envelope, with `muster-bootstrap` as the name of the tool. The bootstrap writes to the file of `--json-out` only when it is new, empty or an earlier envelope.
+With `--json-out` and `--format json`, these errors come as the JSON envelope, with `muster-bootstrap` as the name of the tool. The bootstrap writes to the file of `--json-out` only when it is new, empty or an earlier envelope: any JSON object with an integer `schema_version` and the `tool.name` `muster` or `muster-bootstrap`.
 
 ### A new version
 
@@ -151,12 +151,16 @@ Check that the download is whole:
 sha256sum -c muster.pyz.sha256
 ```
 
-Check that it was built in this repository, with the [GitHub CLI](https://cli.github.com/manual/gh_attestation_verify). The first command reads the attestation from the file, the second one asks GitHub for it:
+Check that the release workflow of this repository built it from the branch `main`, with the [GitHub CLI](https://cli.github.com/manual/gh_attestation_verify). The first command reads the attestation from the file, the second one asks GitHub for it:
 
 ```sh
-gh attestation verify muster.pyz --repo sharpbitstudio/muster --bundle muster.pyz.sigstore.json
-gh attestation verify muster.pyz --repo sharpbitstudio/muster
+gh attestation verify muster.pyz --repo sharpbitstudio/muster --bundle muster.pyz.sigstore.json \
+  --signer-workflow sharpbitstudio/muster/.github/workflows/release.yml --source-ref refs/heads/main
+gh attestation verify muster.pyz --repo sharpbitstudio/muster \
+  --signer-workflow sharpbitstudio/muster/.github/workflows/release.yml --source-ref refs/heads/main
 ```
+
+`--source-digest` with the full id of the commit of the tag also ties the archive to that commit.
 
 Then run it in the repository to check:
 

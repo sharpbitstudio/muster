@@ -2,7 +2,7 @@
 
 | Code | Meaning |
 |---|---|
-| 0 | The run is done and nothing it found has to fail the build. By default that includes violations and input errors: they are reported as warnings. |
+| 0 | The run is done and nothing it found has to fail the build. By default that includes violations and input errors: they are reported as warnings, but a time above `duration.error_s` as an `::error` annotation. |
 | 1 | A violation in a strict section, or an input error in a strict section or with `--fail-on-error`. |
 | 2 | The command line, the profile or the policy cannot be used, or a file cannot be written. No option changes this. |
 | 3 | An error inside muster, or a stdout that cannot be written. No option changes this. |
@@ -28,14 +28,14 @@ What each section can find:
 |---|---|---|
 | `policy` | none; an invalid policy is exit code 2 | none |
 | `coverage` | coverage below the floor, or changed critical lines below the delta threshold | the JaCoCo report, the snapshot or, with `coverage.full_run_suites`, a JUnit file cannot be read |
-| `duration` | a time above `duration.error_s` | the timing record, a JUnit file or the JaCoCo report cannot be read |
+| `duration` | a time above `duration.error_s`, only when strict | the timing record, a JUnit file or the JaCoCo report cannot be read |
 | `loc` | none | a file without a language, or one that cannot be read |
 | `tests` | none | a JUnit file or the baseline cannot be used |
 | `mutation` | test strength below `mutation.threshold` | the PIT report is missing or cannot be read, does not fit the mutation targets, or has no mutant that a test reaches |
 | `coverage-diff` | a critical file lost a covered line or more than one covered branch | one of the files of the options is missing or cannot be read |
 | `mutation-diff` | a lost mutant that is no known variation | the same |
 
-A missing JaCoCo report and missing JUnit results are no input errors: the section has no verdict. [adapters.md](adapters.md) has the details for each report. Changes of the policy, a change over the test budget, fewer executed tests and added skip markers are only flagged, also when strict; the decision is made in review ([POLICY.md](../POLICY.md)).
+Except for `coverage-diff` and `mutation-diff`, a missing JaCoCo report and missing JUnit results are no input errors: at most the section has no verdict. [adapters.md](adapters.md) has the details for each report. Changes of the policy, a change over the test budget, fewer executed tests and added skip markers are only flagged, also when strict; the decision is made in review ([POLICY.md](../POLICY.md)).
 
 ## Exit code 2
 
@@ -43,7 +43,7 @@ A missing JaCoCo report and missing JUnit results are no input errors: the secti
 - The profile: missing, not valid, or without a key that the command needs ([config.md](config.md)).
 - The policy: a policy file is missing or breaks a rule, a source file is not classified, an exemption has expired. `policy`, `coverage`, `mutation`, `coverage-diff` and `check` check this; `duration`, `loc`, `tests` and `mutation-diff` do not read the policy files.
 - The reports: a source file that is found under two folders of `source.roots`.
-- The outputs: the file of `--json-out`, the summary, the snapshot or `--zones-out` cannot be written, or it is the profile, an input, another output, or a file under a source or a test folder. With `--base`, for `policy` and `check`, the files and folders that the profile at the merge base names count too. On such a clash nothing is removed or written.
+- The outputs: the file of `--json-out`, the summary, the snapshot or `--zones-out` cannot be written, or it is the profile, an input, another output, or a file under a source or a test folder. With `--base`, for `policy` and `check`, the profile at the merge base, its [policy files](config.md#the-policy-files) and its source and test folders count too, but not the reports it names. On such a clash nothing is removed or written.
 
 ## A base that cannot be resolved
 
@@ -80,6 +80,7 @@ There is no final line
 - for any other command, and for `check --help`;
 - on stdout with `--format json`; the envelope has `exit_code` and `verdict`;
 - on stdout when stdout could not be written; the summary still has it;
+- in the summary when only that line cannot be written there; the exit code stays;
 - when the command line is so wrong that the command is not known, such as a misspelled `check`.
 
-muster on a Python older than 3.11, the [bootstrap](running.md#the-bootstrap) and the [GitHub Action](running.md#the-github-action) print `muster: FAILED` too when they cannot start a `check` run.
+muster on a Python older than 3.11, the [bootstrap](running.md#the-bootstrap) and the [GitHub Action](running.md#the-github-action) print `muster: FAILED` too when they cannot start a `check` run. On a runner without any Python the Action does not.

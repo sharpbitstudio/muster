@@ -1,6 +1,6 @@
 # The JSON result
 
-Every command of muster gives its result as one JSON document, called the envelope. This page is for a program that reads it. The JSON Schema [schema/report-v1.json](../schema/report-v1.json) describes the envelope, the flags and the data of the section `tests`; the data of the other sections is described only here.
+Every command of muster gives its result as one JSON document, called the envelope. This page is for a program that reads it. The JSON Schema [schema/report-v1.json](../schema/report-v1.json) describes the envelope, the flags, the data of the section `tests` and, of `coverage`, `data.delta.evaluated`; all other data is described only here.
 
 ## How to get it
 
@@ -14,12 +14,14 @@ The file is written on every exit code, 2 and 3 included, with these exceptions:
 | Case | Exit code | FILE |
 |---|---|---|
 | `--help` | 0 | as it was |
-| FILE is the profile, an input of the run, a file that muster protects or another output, or it is under a source or test folder | 2 | as it was |
+| An output of the run, FILE or another one, is the profile, an input of the run, a file that muster protects or the same file as another output, or is under a source or test folder | 2 | as it was |
 | FILE cannot be written | 2, or 3 when the run already ended with 3 | missing, incomplete or as it was |
 | A bug in muster before it has checked its output files | 3 | as it was |
-| muster itself could not start (Python older than 3.11, a broken install, an error of the bootstrap) or ended without an exit code of its own, and FILE is the profile, the file of `--baseline`, larger than 16 MiB or neither empty nor an earlier result | 2 or 3 | as it was |
+| muster itself could not start (Python older than 3.11, a broken install, an error of the bootstrap, an input that the GitHub Action refuses) or ended without an exit code of its own, and FILE is the profile, the file of `--baseline`, no regular file, larger than 16 MiB or neither empty nor an earlier result | 2 or 3 | as it was |
 | The GitHub Action finds no Python, or cannot change to `working-directory` | 2 | as it was |
 | The process is killed or interrupted | any | missing, incomplete or as it was |
+
+An earlier result is here any JSON object with an integer `schema_version` and the `tool.name` `muster` or `muster-bootstrap`; nothing else in it is checked.
 
 muster can refuse only the files that it knows, and overwrites FILE in these two cases:
 
@@ -129,14 +131,18 @@ Every key is always there.
 |---|---|---|
 | `name` | string | `policy`, `coverage`, `duration`, `loc`, `tests`, `mutation`, `coverage-diff` or `mutation-diff` |
 | `strict` | boolean | Whether a violation of this section gives exit code 1 |
-| `violation` | boolean | Whether the section has a violation, strict or not |
+| `violation` | boolean | Whether the section has a violation. Some need a strict section, see below |
 | `verdict` | string | See below |
 | `verdict_text` | string | The verdict for a person |
 | `violations` | array of strings | The text of each violation |
 | `errors` | array of strings | The text of each input error, or in `check` the error that stopped this section |
 | `data` | object | The measured values, see [Data](#data) |
 
-In a strict section an input error is a violation too. So `violation` can be true while `violations` is empty; `errors` then has the reason.
+Most violations count strict or not, also two reports that `coverage-diff` or `mutation-diff` cannot compare. Three are violations only in a strict section:
+
+- an input error. `violation` can then be true while `violations` is empty; `errors` has the reason;
+- a `coverage` that could not judge the report or the changed lines;
+- a time above `duration.error_s`. Without strict, `violation` is false, `violations` is empty and the verdict is `warn`.
 
 ### The verdict of a section
 
@@ -148,7 +154,7 @@ The first rule that holds gives the verdict:
 4. `warn`: a violation in a section that is not strict, or a warning.
 5. `pass`.
 
-Rule 2 comes before rule 3. For example, `coverage --strict --base origin/main` in a clone without that ref cannot judge the changed lines. A strict section that cannot judge them has a violation, so the exit code is 1, but the verdict is `not-evaluated`: no coverage was found too low. The reason is in `violations`.
+Rule 2 comes before rule 3. For example, `coverage --strict --base origin/main` in a clone without that ref cannot judge the changed lines. A strict section that cannot judge them has a violation, so the exit code is 1, but the verdict is `not-evaluated`. The reason is in `violations`. The global coverage can be below the floor in the same run, and its text is then there too: `floor_ok` and `delta.evaluated` in `data` tell the two apart.
 
 ### The verdict of the run
 
@@ -165,6 +171,7 @@ The keys of `data` depend on the section. These rules hold for all of them:
 - `data` is `{}` when `check` reports a section that was stopped by an error of its own, such as a missing key of the profile or a bug.
 - On an invalid policy `data` has only the key `changes`, with null, in the section `policy`, and is `{}` in `coverage`, `mutation` and `coverage-diff`. `check` then has only the section `policy`.
 - On an input error `data` of `coverage`, `mutation`, `coverage-diff` and `mutation-diff` has fewer keys, as noted below. So look at `outcome` first.
+- Options that `--help` does not show are for the tests of muster. What they change in the document is not described here.
 
 A key is always there unless its row says otherwise.
 
@@ -187,7 +194,7 @@ A key is always there unless its row says otherwise.
 | Key | Type | Meaning |
 |---|---|---|
 | `outcome` | string | `pass`, `violation`, `incomplete` (the changed lines could not be judged, which in a strict section is a `violation`), `not-evaluated` or `error` |
-| `freshness` | string | `checked`: the report was compared with the snapshot and the sources |
+| `freshness` | string | `checked`, also when there was no report to compare with the snapshot and the sources |
 | `thresholds` | object | `floor` and `delta`, each with the fractions `line` and `branch` |
 | `excluded` | object | The files of the report that are under a source root but not classified: their `count` and, in `paths`, the first 10. Absent when the report is missing or cannot be read |
 | `unresolved` | object | The files of the report that are under no source root: their `count` and, in `names`, the first 10. Absent when `excluded` is |
@@ -267,14 +274,14 @@ The four totals are null together: when there is no JUnit file, and when one of 
 | `totals` | object | The counters of all mutants |
 | `statuses` | object | The number of mutants of each status, named as in the report |
 | `mutators` | object | The number of mutants of each mutator |
-| `files` | object | By path, the counters of each mutation target and each other mutated file, with `notes`, an array of texts |
+| `files` | object | By path, the counters of each mutation target and each other mutated file under a source root, with `notes`, an array of texts |
 | `classes` | object | The counters of each mutated class |
 | `zones` | object or null | By zone, `standard` included, its counters, with `files`, the number of files. Null when the zones could not be judged |
 | `zone_reasons` | array of strings | Why `zones` is null; else empty |
 | `no_mutations` | array of strings | The mutation targets without a mutant |
 | `not_covered` | array of strings | The mutation targets that have mutants, of which no test reaches any |
-| `outside` | array of strings | The mutated files that are no mutation target |
-| `unresolved` | object | By the name in the report, the counters and `notes` of each mutated file under no source root |
+| `outside` | array of strings | The mutated files under a source root that are no mutation target |
+| `unresolved` | object | By the name in the report, the counters and `notes` of each mutated file under no source root, which is neither in `files` nor in `outside` |
 | `versions` | object | The tool versions that the profile asks for, by key; `unknown` for one that was not found |
 
 When the report is missing or cannot be read, only `outcome` (`error`) and `thresholds` are there. The outcome is also `error`, with every key, when a mutated file is not in the list of targets or when no mutant is covered.
@@ -302,7 +309,7 @@ Each of `files` has: `path`; `unresolved`, true when the file is under no source
 |---|---|---|
 | `outcome` | string | `pass`, `known-variation` (every lost mutant is one that the profile lists, which also passes), `warn`, `not-comparable` or `error`. With `error` there is no other key |
 | `totals` | object | For `before` and `after`, the counters as in `mutation` |
-| `files` | object | By path, `before` and `after` with the counters of each file whose counters changed |
+| `files` | object | By path, `before` and `after` with the counters of each file whose `total`, `covered` or `detected` changed |
 | `unresolved` | object | The same for files under no source root, by the name in the report |
 | `lost` | array | The mutants detected before and not after |
 | `gained` | array | `{"mutant", "status"}` of the mutants detected after and not before |
@@ -345,7 +352,7 @@ The flags are in the order of `sections`.
 | `skip-pattern-removed` | weakening | A language of the profile lost a skip pattern |
 | `section-removed` | weakening | `check.sections` lost a section |
 | `known-variation-added` | weakening | The profile excuses one more mutant |
-| `tool-checksum-changed` | weakening | The pinned checksum of muster is gone, or differs for the same version |
+| `tool-checksum-changed` | weakening | The pinned checksum of muster is gone, or differs while the version is the same or was removed |
 | `policy-file-changed` | info | The profile or a policy file has changed lines |
 | `mutation-target-added` | info | A file is a new mutation target |
 | `threshold-tightened` | info | A threshold or limit of the profile is stricter |

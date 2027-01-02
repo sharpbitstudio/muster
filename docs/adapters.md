@@ -10,14 +10,14 @@ Three outcomes come up again and again:
 
 [exit-codes.md](exit-codes.md) has the whole table.
 
-For every report, a path that names a folder instead of a file is an input error, and so is a file that cannot be read or is no well-formed XML or JSON. Upper and lower case count: a report under a name in another case is missing.
+For every report, a path that names a folder instead of a file is an input error, and so is a file that cannot be read or is no well-formed XML or JSON. Upper and lower case count in the names of the profile: a report under a name in another case is missing. The files and folders of the options are found as the system finds them.
 
 ## JaCoCo XML
 
 | Read by | From | For |
 |---|---|---|
 | `coverage` | `coverage.report` | the floor, the zones and the changed lines |
-| `duration` | `coverage.report`, when the key is set and the file exists | the check that a [timing record](#the-timing-record) is from the same run |
+| `duration` | `coverage.report`, when the key is set and the file exists, only with `duration.source = "task-json"` and a record with the outcome `success` | the check that a [timing record](#the-timing-record) is from the same run |
 | `coverage-diff` | `--before`, `--after` | the comparison of two runs |
 
 The root element is `<report>`. Packages may be nested in `<group>` elements. muster reads:
@@ -49,7 +49,7 @@ So when the report holds generated sources, either add their folder to `source.r
 | cannot be read, or has another shape | input error |
 | has no `<sessioninfo>`, no `<sourcefile>`, or no source file of the profile | not evaluated |
 
-For `coverage-diff`, a missing file is an input error. Two reports are compared file by file; a file that only one of them has, or whose lines differ in their bytecode, makes the result `NOT COMPARABLE`, since the production code then changed between the runs. With `--junit-before` and `--junit-after` it also lists the tests that went and came; the two options go together.
+For `coverage-diff`, a missing file is an input error. Two reports are compared file by file; a file that only one of them has, whose set of lines differs, or that has a line with another number of instructions or branches, makes the result `NOT COMPARABLE`, since the production code then changed between the runs. With `--junit-before` and `--junit-after` it also lists the tests that went and came; the two options go together.
 
 ## JUnit XML
 
@@ -76,7 +76,7 @@ The root element is `<testsuite>` or `<testsuites>`; suites may be nested. muste
 |---|---|---|---|
 | none matches the glob | not evaluated | not measured, or no current timing | not evaluated |
 | one cannot be read, or has another root element | input error, no totals | input error | input error |
-| one has a bad `timestamp` or `time` | not noticed | input error | input error |
+| one has a bad `timestamp`, or a bad `time` in a suite with a `timestamp` | not noticed | input error | input error |
 
 `tests --baseline` compares with an earlier run: either a number of executed tests, or the [JSON envelope](json.md) that an earlier `tests` or `check` run wrote with `--json-out`. A drop of the executed tests and a rise of the skipped ones are flagged, never a violation. A baseline file that is missing or holds no counts is an input error.
 
@@ -147,7 +147,7 @@ Other fields are ignored. A number written as a string or with a decimal point i
 
 The results fit when every JUnit suite, and every session of the JaCoCo report if there is one, lies between `start_ms` and `end_ms`, give or take one second. Without any JUnit suite there is no current timing either. So write the record also when the tests fail, and take the start before the first suite and the end after the last one.
 
-Only a time above `duration.error_s` can fail the run, and only when the section is strict.
+A time above `duration.error_s` fails the run when the section is strict, and an input error when it is strict or with `--fail-on-error`. No other outcome fails it.
 
 ## `junit-span`
 
@@ -163,10 +163,13 @@ With `duration.source = "junit-span"` no record is needed. The time is the span 
 A coverage report says nothing about the sources it was made from. A report of an earlier run, or of a run with a filter, would pass as the current one. So `coverage` compares it with a snapshot:
 
 ```sh
-muster policy --snapshot
+python -I tools/muster.py policy --snapshot
 ```
 
 writes `policy.snapshot`, a JSON file with the time, the paths of all source files, and a SHA-256 of the critical zones, the standard packages, the exemptions and the tables `[source]` and `[zones]` of the profile.
+
+- `--snapshot FILE` writes the snapshot to FILE instead, relative to the working directory. `coverage` and `mutation` still read `policy.snapshot`.
+- `--zones-out FILE` writes one line for each source file to FILE, relative to the working directory: the path, the zone and the last day of its exemption, if it has one, separated by tabs.
 
 **Write it right before the tests**, on the sources that the tests then run on: the tests must start after the snapshot, and the sources and the policy must still be the same when `coverage` runs. Writing it after the tests does not help, since the snapshot is then newer than the run. When nothing has changed since the last snapshot, the file and its time stay as they are. When the policy is invalid or a policy file is missing, no snapshot is written and the old one is removed.
 
@@ -179,7 +182,7 @@ writes `policy.snapshot`, a JSON file with the time, the paths of all source fil
 | the critical zones, the standard packages, the exemptions, `[source]` or `[zones]` changed after the snapshot | write the snapshot and run the tests again |
 | a source file was added or removed after the snapshot | the same |
 | the first session of the report started before the snapshot, by more than one second | run the tests again; if the build skips them as up to date, force them, and delete old execution data |
-| a suite of `coverage.full_run_suites` has no result within the sessions of the report, give or take one second | run all tests, without a filter |
+| a suite of `coverage.full_run_suites` has no result between the earliest start and the latest dump of the sessions of the report, give or take one second | run all tests, without a filter |
 | the report has no `<sessioninfo>`, or a source file under no root | see [JaCoCo XML](#jacoco-xml) |
 | the report has no source file of the profile | check `source.roots` and the report path |
 
@@ -187,4 +190,4 @@ A snapshot that is there but is no snapshot is an input error.
 
 The snapshot holds the names of the source files, not their content: an edit of a file between the tests and `coverage` is not noticed.
 
-`mutation` uses the snapshot only for the table of the zones. When the snapshot is missing, broken or no longer fits, or a mutated file is no source file, the table is left out with a warning; the test strength is still judged. The age of the PIT report is not checked.
+`mutation` uses the snapshot only for the table of the zones. When the snapshot is missing, broken or no longer fits, the table is left out with a warning; the test strength is still judged. A mutated file that is no source file leaves the table out too, but it is also an input error, so the strength has no verdict. The age of the PIT report is not checked.

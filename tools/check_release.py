@@ -1,6 +1,3 @@
-"""Checks the version and the SHA-256 that a release is asked for against the source, the
-changelog and the archive in dist/."""
-
 from __future__ import annotations
 
 import argparse
